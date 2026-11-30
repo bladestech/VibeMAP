@@ -26,9 +26,10 @@ pub fn run(args: BenchArgs) -> Result<()> {
 }
 
 fn bench_into(args: &BenchArgs, region_dir: &std::path::Path, out: &std::path::Path) -> Result<()> {
+    let opts = RenderOptions { heights: !args.no_heights, ..RenderOptions::default() };
     let engine = Engine::new(
         load_palette(None)?,
-        RenderOptions::default(),
+        opts,
         args.format.into(),
         MAX_LOD,
         out.to_path_buf(),
@@ -47,7 +48,9 @@ fn bench_into(args: &BenchArgs, region_dir: &std::path::Path, out: &std::path::P
     let tiles = report.changed.len();
     let mb = report.bytes_written as f64 / 1_048_576.0;
     let avg_kb = if tiles > 0 { report.bytes_written as f64 / tiles as f64 / 1024.0 } else { 0.0 };
+    let avg_height_kb = if tiles > 0 { report.height_bytes as f64 / tiles as f64 / 1024.0 } else { 0.0 };
     println!("{:<16}{}", "format", format!("{:?}", args.format).to_lowercase());
+    println!("{:<16}{}", "heights", if args.no_heights { "off" } else { "on" });
     println!("{:<16}{}", "threads", engine.threads());
     println!("{:<16}{}", "regions", report.regions_total);
     println!("{:<16}{}", "chunks", report.chunks_rendered);
@@ -55,5 +58,7 @@ fn bench_into(args: &BenchArgs, region_dir: &std::path::Path, out: &std::path::P
     println!("{:<16}{:.0}", "chunks/s", report.chunks_per_sec());
     println!("{:<16}{:.2}", "MB (lod 0)", mb);
     println!("{:<16}{:.1}", "avg tile KB", avg_kb);
+    println!("{:<16}{:.2}", "MB heights", report.height_bytes as f64 / 1_048_576.0);
+    println!("{:<16}{:.1}", "avg height KB", avg_height_kb);
     Ok(())
 }

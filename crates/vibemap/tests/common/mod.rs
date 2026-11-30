@@ -41,9 +41,14 @@ pub struct Chunk {
 /// Chunk at local coords `(lx, lz)` of region `(rx, rz)` with a single stone section: a
 /// `minecraft:full` chunk that renders as opaque columns.
 pub fn chunk(lx: u32, lz: u32, ts: u32, rx: i32, rz: i32) -> Chunk {
+    chunk_tall(lx, lz, ts, rx, rz, 1)
+}
+
+/// As [`chunk`], with `sections` full stone sections stacked from Y = 0 (surface at `16 * sections`).
+pub fn chunk_tall(lx: u32, lz: u32, ts: u32, rx: i32, rz: i32, sections: i32) -> Chunk {
     let x = rx * 32 + lx as i32;
     let z = rz * 32 + lz as i32;
-    Chunk { lx, lz, ts, data: zlib(&chunk_nbt(x, z)) }
+    Chunk { lx, lz, ts, data: zlib(&chunk_nbt(x, z, sections)) }
 }
 
 pub fn zlib(bytes: &[u8]) -> Vec<u8> {
@@ -105,7 +110,7 @@ fn list(elem: u8, items: &[Vec<u8>]) -> Vec<u8> {
     v
 }
 
-fn chunk_nbt(x: i32, z: i32) -> Vec<u8> {
+fn chunk_nbt(x: i32, z: i32, sections: i32) -> Vec<u8> {
     let palette = list(
         10,
         &[
@@ -119,13 +124,15 @@ fn chunk_nbt(x: i32, z: i32) -> Vec<u8> {
         data.extend(0x1111_1111_1111_1111u64.to_be_bytes());
     }
     let block_states = compound(&[named(9, "palette", &palette), named(12, "data", &data)]);
-    let section = compound(&[named(3, "Y", &0i32.to_be_bytes()), named(10, "block_states", &block_states)]);
+    let sections: Vec<Vec<u8>> = (0..sections)
+        .map(|y| compound(&[named(3, "Y", &y.to_be_bytes()), named(10, "block_states", &block_states)]))
+        .collect();
     let root = compound(&[
         named(3, "DataVersion", &4189i32.to_be_bytes()),
         named(3, "xPos", &x.to_be_bytes()),
         named(3, "zPos", &z.to_be_bytes()),
         named(8, "Status", &str_payload("minecraft:full")),
-        named(9, "sections", &list(10, &[section])),
+        named(9, "sections", &list(10, &sections)),
     ]);
     named(10, "", &root)
 }

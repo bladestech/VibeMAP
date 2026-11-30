@@ -617,6 +617,7 @@ pub async fn run() -> anyhow::Result<i32> {
             dimension: w.dimension.clone(),
             spawn: w.spawn,
             tile_bounds: lod0_bounds(&out_dir, &w.name),
+            min_y: w.min_y,
         })
         .collect();
     let settings = Settings {
@@ -627,6 +628,7 @@ pub async fn run() -> anyhow::Result<i32> {
         worlds: world_infos,
         ui,
         editor: serve_web,
+        heights: RenderOptions::default().heights,
     };
     let markers_path = out_dir.join("markers.json");
     let app = AppState::new(out_dir.clone(), settings, load_markers(&markers_path));

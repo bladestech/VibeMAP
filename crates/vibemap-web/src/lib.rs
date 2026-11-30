@@ -47,6 +47,9 @@ pub struct Settings {
     /// True when the admin editor API is served (daemon server mode).
     #[serde(default)]
     pub editor: bool,
+    /// True when height tiles (`<x>_<z>.h.png`) are rendered next to colour tiles (3D mode).
+    #[serde(default)]
+    pub heights: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -56,6 +59,13 @@ pub struct WorldInfo {
     pub spawn: [i32; 3],
     /// Bounding box of rendered lod-0 tiles: [min_tx, min_tz, max_tx, max_tz], None if empty.
     pub tile_bounds: Option<[i32; 4]>,
+    /// Lowest block Y of the world; height tile value v maps to y = v - 1 + min_y.
+    #[serde(default = "default_min_y")]
+    pub min_y: i32,
+}
+
+fn default_min_y() -> i32 {
+    -64
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -313,7 +323,7 @@ fn parse_lod(s: &str) -> Option<u32> {
     (n <= 32).then_some(n)
 }
 
-/// Tile file name: `-?\d+_-?\d+\.(webp|png)`.
+/// Tile file name: `-?\d+_-?\d+\.(webp|png)` (colour) or `-?\d+_-?\d+\.h\.png` (heights).
 fn valid_tile_file(s: &str) -> bool {
     fn signed_int(s: &str) -> bool {
         let digits = s.strip_prefix('-').unwrap_or(s);
@@ -323,6 +333,7 @@ fn valid_tile_file(s: &str) -> bool {
     if ext != "webp" && ext != "png" {
         return false;
     }
+    let stem = if ext == "png" { stem.strip_suffix(".h").unwrap_or(stem) } else { stem };
     let Some((a, b)) = stem.split_once('_') else { return false };
     signed_int(a) && signed_int(b)
 }

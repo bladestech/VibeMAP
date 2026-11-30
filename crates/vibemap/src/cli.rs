@@ -65,6 +65,9 @@ pub struct RenderArgs {
     /// Ignore render state and re-render every chunk.
     #[arg(long)]
     pub force: bool,
+    /// Do not write height tiles (`.h.png`). Existing height tiles of rendered regions are removed.
+    #[arg(long)]
+    pub no_heights: bool,
     /// Dimension to render.
     #[arg(long, default_value = "minecraft:overworld")]
     pub dimension: String,
@@ -100,6 +103,9 @@ pub struct BenchArgs {
     /// Tile image format.
     #[arg(long, value_enum, default_value_t = ImageFormat::Webp)]
     pub format: ImageFormat,
+    /// Do not write height tiles, to measure the colour-only baseline.
+    #[arg(long)]
+    pub no_heights: bool,
     /// Dimension to render.
     #[arg(long, default_value = "minecraft:overworld")]
     pub dimension: String,

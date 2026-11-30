@@ -58,6 +58,7 @@ fn build_settings(out: &Path) -> Settings {
                 dimension: prior.map_or_else(|| "minecraft:overworld".to_owned(), |w| w.dimension.clone()),
                 spawn: prior.map_or([0, 0, 0], |w| w.spawn),
                 tile_bounds: lod0_bounds(out, &name),
+                min_y: prior.map_or(-64, |w| w.min_y),
                 name,
             }
         })
@@ -74,10 +75,21 @@ fn build_settings(out: &Path) -> Settings {
         max_lod: base.as_ref().map_or(DEFAULT_MAX_LOD, |s| s.max_lod),
         format,
         worlds,
+        heights: base.as_ref().map_or_else(|| has_height_tiles(out), |s| s.heights),
         ui: base.map_or(serde_json::Value::Null, |s| s.ui),
         // No daemon here to issue editor login tokens.
         editor: false,
     }
+}
+
+/// True if any lod-0 height tile exists under `out/tiles/*/0/`.
+fn has_height_tiles(out: &Path) -> bool {
+    let Ok(worlds) = std::fs::read_dir(out.join("tiles")) else { return false };
+    worlds.flatten().any(|w| {
+        std::fs::read_dir(w.path().join("0"))
+            .map(|it| it.flatten().any(|f| f.file_name().to_string_lossy().ends_with(".h.png")))
+            .unwrap_or(false)
+    })
 }
 
 /// True if any world's lod-0 directory holds a PNG tile.

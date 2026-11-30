@@ -42,6 +42,27 @@ impl Image {
     pub fn tile() -> Self { Self::new(TILE_SIZE, TILE_SIZE) }
 }
 
+/// Height tile: one `u16` per pixel, row-major. Value = `height - min_y + 1` where `height` is the
+/// absolute Y of the column's top surface (exclusive). 0 = no data (the colour pixel is transparent).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeightImage {
+    pub width: u32,
+    pub height: u32,
+    pub data: Vec<u16>,
+}
+
+impl HeightImage {
+    pub fn new(width: u32, height: u32) -> Self {
+        Self { width, height, data: vec![0; (width * height) as usize] }
+    }
+    pub fn tile() -> Self { Self::new(TILE_SIZE, TILE_SIZE) }
+}
+
+/// `<out>/tiles/<world>/<lod>/<tx>_<tz>.h.png`: the height tile matching [`tile_path`].
+pub fn height_tile_path(out: &Path, world: &str, lod: u32, tx: i32, tz: i32) -> PathBuf {
+    tile_path(out, world, lod, tx, tz, "h.png")
+}
+
 #[derive(Debug, Clone)]
 pub struct RenderOptions {
     /// Enable north-neighbour height shading.
@@ -55,11 +76,21 @@ pub struct RenderOptions {
     /// fade across biome borders instead of stepping. 0 = off (exact per-block tints). Capped at
     /// 16 (one chunk). Only applies when `biome_tint` is on.
     pub biome_blend: u8,
+    /// Produce height tiles alongside colour tiles (see [`HeightImage`]). When false, no height
+    /// work is done at all, even if a height image is passed to the renderer.
+    pub heights: bool,
 }
 
 impl Default for RenderOptions {
     fn default() -> Self {
-        Self { shading: true, max_water_depth: 24, max_translucent: 8, biome_tint: true, biome_blend: 4 }
+        Self {
+            shading: true,
+            max_water_depth: 24,
+            max_translucent: 8,
+            biome_tint: true,
+            biome_blend: 4,
+            heights: true,
+        }
     }
 }
 
@@ -544,6 +575,48 @@ fn clear_chunk(tile: &mut Image, lx: u32, lz: u32) {
     }
 }
 
+/// Height value of one column: `height - min_y + 1`, 0 for transparent columns. Visible columns
+/// are never 0, even for a surface at or below `min_y`.
+#[inline]
+fn height_value(c: &Column, min_y: i32) -> u16 {
+    if c.rgba[3] == 0 {
+        return 0;
+    }
+    (c.height - min_y + 1).clamp(1, i32::from(u16::MAX)) as u16
+}
+
+/// Offset of chunk (lx, lz)'s first height sample, and the stride between its rows.
+#[inline]
+fn height_rows(h: &HeightImage, lx: u32, lz: u32) -> Option<(usize, usize)> {
+    let w = h.width as usize;
+    let hh = h.height as usize;
+    let x0 = lx as usize * 16;
+    let z0 = lz as usize * 16;
+    if lx >= 32 || lz >= 32 || x0 + 16 > w || z0 + 16 > hh || h.data.len() != w * hh {
+        return None;
+    }
+    Some((z0 * w + x0, w))
+}
+
+/// Writes the height values of a walked chunk into `h` at the chunk's position.
+fn blit_heights(cols: &[Column; 256], min_y: i32, lx: u32, lz: u32, h: &mut HeightImage) {
+    let Some((start, stride)) = height_rows(h, lx, lz) else { return };
+    for z in 0..16usize {
+        let row = start + z * stride;
+        for (x, out) in h.data[row..row + 16].iter_mut().enumerate() {
+            *out = height_value(&cols[x + z * 16], min_y);
+        }
+    }
+}
+
+fn clear_height_chunk(h: &mut HeightImage, lx: u32, lz: u32) {
+    let Some((start, stride)) = height_rows(h, lx, lz) else { return };
+    for z in 0..16usize {
+        let row = start + z * stride;
+        h.data[row..row + 16].fill(0);
+    }
+}
+
 /// Bottom row (z = 15) heights of a walked chunk.
 #[inline]
 fn bottom_row(cols: &[Column; 256]) -> [i32; 16] {
@@ -575,6 +648,8 @@ pub struct RegionRenderer {
     /// render this is the chunk row above (lz - 1) while row lz is being processed.
     bottom: [[i32; 16]; 32],
     bottom_valid: [bool; 32],
+    /// `min_y` of the most recently decoded chunk (the same for every chunk of a world).
+    min_y: i32,
     errors: usize,
     // Blended path buffers (allocated on first use, 512x512 each; see `ensure_blend_buffers`).
     blend_cols: Vec<BlendCol>,
@@ -596,6 +671,7 @@ impl RegionRenderer {
             cols: [Column::default(); 256],
             bottom: [[0; 16]; 32],
             bottom_valid: [false; 32],
+            min_y: 0,
             errors: 0,
             blend_cols: Vec::new(),
             blend_samples: Vec::new(),
@@ -692,6 +768,7 @@ impl RegionRenderer {
     /// Full render with blended tints. Every chunk is recorded first, so the blur sees the whole
     /// region. The blur never reads neighbouring regions: samples outside this region are excluded
     /// (not clamped), so tints near a region edge can differ slightly from a seamless render.
+    #[allow(clippy::too_many_arguments)]
     fn render_full_blend(
         &mut self,
         region_dir: &Path,
@@ -700,6 +777,7 @@ impl RegionRenderer {
         region: &Region,
         tile: &mut Image,
         radius: usize,
+        mut heights: Option<&mut HeightImage>,
     ) -> Result<usize> {
         self.ensure_blend_buffers();
         let mut north: [Option<[i32; 16]>; 32] = [None; 32];
@@ -727,6 +805,9 @@ impl RegionRenderer {
                 let north_row = if lz == 0 { north[lx as usize] } else { self.row_above(lx, lz) };
                 let cols = self.gather_blend(lx, lz);
                 shade_and_blit(&cols, north_row.as_ref(), &self.opts, lx, lz, tile);
+                if let Some(h) = heights.as_deref_mut() {
+                    blit_heights(&cols, self.min_y, lx, lz, h);
+                }
                 rendered += 1;
             }
         }
@@ -737,6 +818,7 @@ impl RegionRenderer {
     /// plain path) are drawn. Their blur needs the 3x3 chunk neighbourhood, so those chunks are
     /// decoded too. Neighbours in other regions are not, so the blur there excludes them, exactly
     /// as the full render does at a region edge. Cost: up to 9 decodes per wanted chunk.
+    #[allow(clippy::too_many_arguments)]
     fn render_partial_blend(
         &mut self,
         region_dir: &Path,
@@ -745,6 +827,7 @@ impl RegionRenderer {
         region: Option<&Region>,
         list: &[(u32, u32)],
         tile: &mut Image,
+        mut heights: Option<&mut HeightImage>,
     ) -> Result<usize> {
         self.ensure_blend_buffers();
         let radius = self.blend_radius();
@@ -800,11 +883,17 @@ impl RegionRenderer {
             let (lx, lz) = ((idx % 32) as u32, (idx / 32) as u32);
             if !self.blend_present(lx, lz) {
                 clear_chunk(tile, lx, lz);
+                if let Some(h) = heights.as_deref_mut() {
+                    clear_height_chunk(h, lx, lz);
+                }
                 continue;
             }
             let north_row = if lz == 0 { north[lx as usize] } else { self.row_above(lx, lz) };
             let cols = self.gather_blend(lx, lz);
             shade_and_blit(&cols, north_row.as_ref(), &self.opts, lx, lz, tile);
+            if let Some(h) = heights.as_deref_mut() {
+                blit_heights(&cols, self.min_y, lx, lz, h);
+            }
             rendered += 1;
         }
         Ok(rendered)
@@ -841,11 +930,30 @@ impl RegionRenderer {
         only: Option<&[(u32, u32)]>,
         tile: &mut Image,
     ) -> Result<usize> {
+        self.render_region_with_heights(region_dir, rx, rz, only, tile, None)
+    }
+
+    /// As [`render_region`](Self::render_region), also filling `heights` (a 512×512 height tile
+    /// with the same layout as `tile`) when `RenderOptions::heights` is on. With heights off the
+    /// image is left untouched and no height work is done.
+    ///
+    /// For a partial render, `heights` must hold the existing height tile on entry, so the chunks
+    /// that are not re-rendered keep their values.
+    pub fn render_region_with_heights(
+        &mut self,
+        region_dir: &Path,
+        rx: i32,
+        rz: i32,
+        only: Option<&[(u32, u32)]>,
+        tile: &mut Image,
+        heights: Option<&mut HeightImage>,
+    ) -> Result<usize> {
         self.errors = 0;
+        let heights = heights.filter(|_| self.opts.heights);
         let region = open_region(region_dir, rx, rz)?;
         match only {
-            None => self.render_full(region_dir, rx, rz, region.as_ref(), tile),
-            Some(list) => self.render_partial(region_dir, rx, rz, region.as_ref(), list, tile),
+            None => self.render_full(region_dir, rx, rz, region.as_ref(), tile, heights),
+            Some(list) => self.render_partial(region_dir, rx, rz, region.as_ref(), list, tile, heights),
         }
     }
 
@@ -856,12 +964,16 @@ impl RegionRenderer {
         rz: i32,
         region: Option<&Region>,
         tile: &mut Image,
+        mut heights: Option<&mut HeightImage>,
     ) -> Result<usize> {
         tile.rgba.fill(0);
+        if let Some(h) = heights.as_deref_mut() {
+            h.data.fill(0);
+        }
         let Some(region) = region else { return Ok(0) };
         let radius = self.blend_radius();
         if radius > 0 {
-            return self.render_full_blend(region_dir, rx, rz, region, tile, radius);
+            return self.render_full_blend(region_dir, rx, rz, region, tile, radius, heights);
         }
         self.bottom_valid = [false; 32];
 
@@ -887,6 +999,9 @@ impl RegionRenderer {
                 walk_chunk(&self.chunk, &self.palette, &self.opts, &mut self.cols);
                 let north = self.bottom_valid[i].then_some(self.bottom[i]);
                 shade_and_blit(&self.cols, north.as_ref(), &self.opts, lx, lz, tile);
+                if let Some(h) = heights.as_deref_mut() {
+                    blit_heights(&self.cols, self.min_y, lx, lz, h);
+                }
                 self.bottom[i] = bottom_row(&self.cols);
                 self.bottom_valid[i] = true;
                 rendered += 1;
@@ -895,6 +1010,7 @@ impl RegionRenderer {
         Ok(rendered)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_partial(
         &mut self,
         region_dir: &Path,
@@ -903,9 +1019,10 @@ impl RegionRenderer {
         region: Option<&Region>,
         list: &[(u32, u32)],
         tile: &mut Image,
+        mut heights: Option<&mut HeightImage>,
     ) -> Result<usize> {
         if self.blend_radius() > 0 {
-            return self.render_partial_blend(region_dir, rx, rz, region, list, tile);
+            return self.render_partial_blend(region_dir, rx, rz, region, list, tile, heights);
         }
         // Each requested chunk also re-renders its south neighbour in the same region, because
         // that neighbour's top row shades against this chunk. A south neighbour in the region
@@ -934,15 +1051,24 @@ impl RegionRenderer {
             let lx = (idx % 32) as u32;
             let Some(cur) = region.filter(|r| r.chunk_present(lx, lz)) else {
                 clear_chunk(tile, lx, lz);
+                if let Some(h) = heights.as_deref_mut() {
+                    clear_height_chunk(h, lx, lz);
+                }
                 continue;
             };
             let north = self.north_row(region, north_region.as_ref(), lx, lz);
             if !self.load(cur, lx, lz) {
                 clear_chunk(tile, lx, lz);
+                if let Some(h) = heights.as_deref_mut() {
+                    clear_height_chunk(h, lx, lz);
+                }
                 continue;
             }
             walk_chunk(&self.chunk, &self.palette, &self.opts, &mut self.cols);
             shade_and_blit(&self.cols, north.as_ref(), &self.opts, lx, lz, tile);
+            if let Some(h) = heights.as_deref_mut() {
+                blit_heights(&self.cols, self.min_y, lx, lz, h);
+            }
             rendered += 1;
         }
         Ok(rendered)
@@ -983,7 +1109,10 @@ impl RegionRenderer {
         // Zero-copy: the chunk takes the NBT buffer and gives back its previous one, which
         // read_chunk refills next time.
         match self.decoder.decode_owned(&mut self.nbt, &mut self.chunk) {
-            Ok(full) => full,
+            Ok(full) => {
+                self.min_y = self.chunk.min_y();
+                full
+            }
             Err(_) => {
                 self.errors += 1;
                 false
@@ -1494,6 +1623,112 @@ mod tests {
         let mut part2 = Image::tile();
         assert_eq!(r.render_region(&dir, 0, 0, Some(&[(0, 1)]), &mut part2).unwrap(), 1);
         assert_chunk_eq(&part2, &full, 0, 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn height_values_for_land_water_and_empty_columns() {
+        let p = palette();
+        let stone = p.block("minecraft:stone");
+        let water = p.block("minecraft:water");
+        let opts = RenderOptions::default();
+        // Columns x < 8: stone up to y = -61, surface -60 -> 5 (= -60 - (-64) + 1).
+        // Columns x >= 8: stone up to -61, water at -60..=-59, surface (water top) -58 -> 7.
+        let mixed = build_chunk(-4, 2, |x, y, _| {
+            if y <= -61 {
+                stone
+            } else if y <= -59 && x >= 8 {
+                water
+            } else {
+                BlockId::AIR
+            }
+        });
+        let mut cols = [Column::default(); 256];
+        walk_chunk(&mixed, &p, &opts, &mut cols);
+        assert_eq!(cols[0].height, -60);
+        assert!(cols[8].water, "x >= 8 is water");
+        assert_eq!(cols[8].height, -58, "water column reports the water surface");
+
+        // Blit into chunk (1, 2) of a tile: local pixels (16..32, 32..48).
+        let mut h = HeightImage::tile();
+        blit_heights(&cols, -64, 1, 2, &mut h);
+        let at = |x: usize, y: usize| h.data[y * 512 + x];
+        assert_eq!(at(16, 32), 5, "land");
+        assert_eq!(at(16 + 7, 32 + 15), 5, "land, far corner");
+        assert_eq!(at(16 + 8, 32), 7, "water");
+        assert_eq!(at(31, 47), 7, "water, far corner");
+        assert_eq!(at(0, 0), 0, "outside the chunk is untouched");
+
+        // Empty column: transparent in colour, so 0 in height, even though its surface is min_y.
+        let empty = build_chunk(-4, 2, |_, _, _| BlockId::AIR);
+        let mut ecols = [Column::default(); 256];
+        walk_chunk(&empty, &p, &opts, &mut ecols);
+        assert_eq!(ecols[0].height, -64);
+        blit_heights(&ecols, -64, 1, 2, &mut h);
+        for z in 0..16 {
+            assert!(h.data[(32 + z) * 512 + 16..(32 + z) * 512 + 32].iter().all(|&v| v == 0), "row {z}");
+        }
+        assert_eq!(height_value(&ecols[0], -64), 0);
+        // A visible column whose surface sits at min_y still gets 1, never the "no data" value.
+        let floor = Column { rgba: [1, 2, 3, 255], height: -64, water: false };
+        assert_eq!(height_value(&floor, -64), 1);
+    }
+
+    /// Stone-only region: chunks `(0,0)` (4 layers, surface -60 -> 5) and `(1,0)` (8 layers, -56 -> 9).
+    fn heights_region(dir: &Path, layers00: u32) {
+        write_region(
+            dir,
+            0,
+            0,
+            &[
+                (0, 0, zlib(&chunk_nbt(0, 0, layers00, "minecraft:stone"))),
+                (1, 0, zlib(&chunk_nbt(1, 0, 8, "minecraft:stone"))),
+            ],
+        );
+    }
+
+    #[test]
+    fn region_heights_full_partial_and_disabled() {
+        let dir = temp_dir("heights");
+        heights_region(&dir, 4);
+        let p = palette();
+        let mut r = RegionRenderer::new(p.clone(), RenderOptions::default());
+        let mut tile = Image::tile();
+        let mut h = HeightImage::tile();
+        r.render_region_with_heights(&dir, 0, 0, None, &mut tile, Some(&mut h)).unwrap();
+        let at = |h: &HeightImage, x: usize, y: usize| h.data[y * 512 + x];
+        assert_eq!(at(&h, 0, 0), 5);
+        assert_eq!(at(&h, 16, 0), 9);
+        assert_eq!(at(&h, 80, 80), 0, "absent chunk");
+        // A height is non-zero exactly where the colour is visible.
+        for i in 0..512 * 512 {
+            assert_eq!(h.data[i] == 0, tile.rgba[i * 4 + 3] == 0, "pixel {i}");
+        }
+
+        // Partial: (0,0) drops two layers (surface -62 -> 3). (1,0) keeps its value.
+        heights_region(&dir, 2);
+        let mut tile2 = Image::tile();
+        r.render_region_with_heights(&dir, 0, 0, Some(&[(0, 0)]), &mut tile2, Some(&mut h)).unwrap();
+        assert_eq!(at(&h, 0, 0), 3);
+        assert_eq!(at(&h, 16, 0), 9);
+
+        // Partial over an absent chunk clears only that chunk's heights.
+        h.data.fill(99);
+        r.render_region_with_heights(&dir, 0, 0, Some(&[(5, 5)]), &mut tile2, Some(&mut h)).unwrap();
+        assert_eq!(at(&h, 80, 80), 0);
+        assert_eq!(at(&h, 0, 0), 99);
+
+        // Heights off: the image is never touched, and colour is unchanged.
+        let mut off = RegionRenderer::new(p, RenderOptions { heights: false, ..RenderOptions::default() });
+        let mut h_off = HeightImage::tile();
+        h_off.data.fill(77);
+        let mut tile3 = Image::tile();
+        off.render_region_with_heights(&dir, 0, 0, None, &mut tile3, Some(&mut h_off)).unwrap();
+        assert!(h_off.data.iter().all(|&v| v == 77));
+        let mut on_tile = Image::tile();
+        let mut on_h = HeightImage::tile();
+        r.render_region_with_heights(&dir, 0, 0, None, &mut on_tile, Some(&mut on_h)).unwrap();
+        assert_eq!(tile3.rgba, on_tile.rgba, "colour does not depend on the heights option");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

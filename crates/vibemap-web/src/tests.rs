@@ -42,16 +42,19 @@ fn settings() -> Settings {
                 dimension: "minecraft:overworld".into(),
                 spawn: [0, 64, 0],
                 tile_bounds: Some([-1, -1, 0, 0]),
+                min_y: -64,
             },
             WorldInfo {
                 name: "nether.x-y_1".into(),
                 dimension: "minecraft:the_nether".into(),
                 spawn: [-5, 70, 9],
                 tile_bounds: None,
+                min_y: 0,
             },
         ],
         ui: serde_json::json!({ "title": "Test" }),
         editor: true,
+        heights: true,
     }
 }
 

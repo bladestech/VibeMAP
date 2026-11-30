@@ -16,9 +16,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use vibemap_anvil::{Region, RegionPos, list_regions};
 use vibemap_palette::{Palette, PaletteFile};
-use vibemap_render::encode::{Format, read_tile, write_tile};
-use vibemap_render::pyramid::{self, downscale_half, has_visible, rebuild_parent};
-use vibemap_render::{Image, RegionRenderer, RenderOptions, TILE_SIZE, tile_path};
+use vibemap_render::encode::{Format, read_height_tile, read_tile, remove_tile, write_height_tile, write_tile};
+use vibemap_render::pyramid::{
+    self, downscale_half, downscale_half_height, has_height, has_visible, rebuild_parent, rebuild_parent_height,
+};
+use vibemap_render::{HeightImage, Image, RegionRenderer, RenderOptions, TILE_SIZE, height_tile_path, tile_path};
 
 /// Partial renders touching more chunks than this are done as full region renders.
 pub const FULL_RERENDER_THRESHOLD: usize = 512;
@@ -58,8 +60,10 @@ pub struct RenderReport {
     pub regions_rendered: u64,
     pub chunks_rendered: u64,
     pub elapsed: Duration,
-    /// Bytes of lod-0 tile files written.
+    /// Bytes of lod-0 colour tile files written.
     pub bytes_written: u64,
+    /// Bytes of lod-0 height tile files written (0 when heights are off).
+    pub height_bytes: u64,
     /// Region coords of lod-0 tiles that changed.
     pub changed: Vec<(i32, i32)>,
     pub cancelled: bool,
@@ -76,6 +80,7 @@ impl RenderReport {
 struct Worker {
     rr: RegionRenderer,
     tile: Image,
+    htile: HeightImage,
 }
 
 /// What happened to one region.
@@ -83,12 +88,15 @@ struct Outcome {
     pos: (i32, i32),
     chunks: u64,
     bytes: u64,
+    hbytes: u64,
     rendered: bool,
     cancelled: bool,
     /// New state for this region when it was rendered.
     stamps: Option<Box<Stamps>>,
     /// 256×256 quarter of the rendered lod-0 tile, for the pyramid. None if the tile is empty.
     quarter: Option<Image>,
+    /// 256×256 height quarter, for the pyramid. None if heights are off or there is no data.
+    hquarter: Option<HeightImage>,
 }
 
 pub struct Engine {
@@ -154,7 +162,11 @@ impl Engine {
         if let Some(w) = self.workers.lock().pop() {
             return w;
         }
-        Worker { rr: RegionRenderer::new(self.palette.clone(), self.opts.clone()), tile: Image::tile() }
+        Worker {
+            rr: RegionRenderer::new(self.palette.clone(), self.opts.clone()),
+            tile: Image::tile(),
+            htile: HeightImage::tile(),
+        }
     }
 
     fn put_worker(&self, w: Worker) {
@@ -243,10 +255,12 @@ impl Engine {
 
                 let mut changed = Vec::new();
                 let mut quarters = HashMap::new();
+                let mut hquarters = HashMap::new();
                 for mut o in outcomes {
                     report.cancelled |= o.cancelled;
                     report.chunks_rendered += o.chunks;
                     report.bytes_written += o.bytes;
+                    report.height_bytes += o.hbytes;
                     if let Some(stamps) = &o.stamps {
                         state.mark(o.pos, stamps);
                     }
@@ -257,12 +271,15 @@ impl Engine {
                         if let Some(q) = o.quarter.take() {
                             quarters.insert(o.pos, q);
                         }
+                        if let Some(q) = o.hquarter.take() {
+                            hquarters.insert(o.pos, q);
+                        }
                     }
                 }
 
                 let t = Instant::now();
                 let target = if batched { batch_lod } else { self.max_lod };
-                if let Err(e) = self.rebuild_levels(world, 0, &changed, quarters, target) {
+                if let Err(e) = self.rebuild_levels(world, 0, &changed, quarters, hquarters, target) {
                     tracing::warn!(world, error = %e, "rebuilding pyramid failed; lower zoom levels may be stale");
                 }
                 t_pyramid += t.elapsed();
@@ -274,7 +291,7 @@ impl Engine {
                 let upper: BTreeSet<(i32, i32)> =
                     report.changed.iter().map(|&(x, z)| (x >> batch_lod, z >> batch_lod)).collect();
                 let upper: Vec<(i32, i32)> = upper.into_iter().collect();
-                if let Err(e) = self.rebuild_levels(world, batch_lod, &upper, HashMap::new(), self.max_lod) {
+                if let Err(e) = self.rebuild_levels(world, batch_lod, &upper, HashMap::new(), HashMap::new(), self.max_lod) {
                     tracing::warn!(world, error = %e, "rebuilding pyramid failed; lower zoom levels may be stale");
                 }
                 t_pyramid += t.elapsed();
@@ -309,8 +326,18 @@ impl Engine {
         cancel: &AtomicBool,
     ) -> Outcome {
         let key = (pos.x, pos.z);
-        let mut out =
-            Outcome { pos: key, chunks: 0, bytes: 0, rendered: false, cancelled: false, stamps: None, quarter: None };
+        let mut out = Outcome {
+            pos: key,
+            chunks: 0,
+            bytes: 0,
+            hbytes: 0,
+            rendered: false,
+            cancelled: false,
+            stamps: None,
+            quarter: None,
+            hquarter: None,
+        };
+        let heights = self.opts.heights;
         if cancel.load(Ordering::Relaxed) {
             out.cancelled = true;
             return out;
@@ -330,16 +357,28 @@ impl Engine {
             if stale.is_empty() {
                 return out;
             }
-            if stale.len() <= FULL_RERENDER_THRESHOLD && self.load_base_tile(w, world, key) {
+            // A partial render patches both tiles, so each must exist; otherwise render in full.
+            // A missing height tile (e.g. from before heights existed) is backfilled this way.
+            if stale.len() <= FULL_RERENDER_THRESHOLD
+                && self.load_base_tile(w, world, key)
+                && (!heights || self.load_base_height(w, world, key))
+            {
                 partial = Some(stale);
             }
         }
 
         let result = match &partial {
-            Some(stale) => w.rr.render_region(region_dir, pos.x, pos.z, Some(stale), &mut w.tile),
+            Some(stale) => w.rr.render_region_with_heights(
+                region_dir,
+                pos.x,
+                pos.z,
+                Some(stale),
+                &mut w.tile,
+                heights.then_some(&mut w.htile),
+            ),
             None => {
                 w.tile.rgba.fill(0);
-                w.rr.render_region(region_dir, pos.x, pos.z, None, &mut w.tile)
+                w.rr.render_region_with_heights(region_dir, pos.x, pos.z, None, &mut w.tile, heights.then_some(&mut w.htile))
             }
         };
         let chunks = match result {
@@ -361,6 +400,27 @@ impl Engine {
             if has_visible(&q) {
                 out.quarter = Some(q);
             }
+        }
+
+        // Height tile: written right after the colour tile, with the same deletion rule (no data
+        // = no file). With heights off, a leftover height tile is removed, since it would no longer
+        // match the colour tile and a later heights-on partial render would patch it.
+        let hpath = height_tile_path(&self.out_dir, world, 0, pos.x, pos.z);
+        if heights {
+            if let Err(e) = write_height_tile(&hpath, &w.htile) {
+                tracing::warn!(tile = %hpath.display(), error = %e, "writing height tile failed");
+                return out;
+            }
+            out.hbytes = fs::metadata(&hpath).map(|m| m.len()).unwrap_or(0);
+            if self.max_lod > 0 {
+                let q = downscale_half_height(&w.htile);
+                if has_height(&q) {
+                    out.hquarter = Some(q);
+                }
+            }
+        } else if let Err(e) = remove_tile(&hpath) {
+            tracing::warn!(tile = %hpath.display(), error = %e, "removing stale height tile failed");
+            return out;
         }
 
         let stamps = match &partial {
@@ -396,20 +456,40 @@ impl Engine {
         }
     }
 
+    /// Load the existing lod-0 height tile into the worker's height buffer. False if it is missing
+    /// or the wrong size, in which case the caller falls back to a full render.
+    fn load_base_height(&self, w: &mut Worker, world: &str, key: (i32, i32)) -> bool {
+        let path = height_tile_path(&self.out_dir, world, 0, key.0, key.1);
+        match read_height_tile(&path) {
+            Ok(Some(h)) if h.width == TILE_SIZE && h.height == TILE_SIZE => {
+                w.htile = h;
+                true
+            }
+            Ok(_) => false,
+            Err(e) => {
+                tracing::debug!(tile = %path.display(), error = %e, "base height tile unreadable, rendering fully");
+                false
+            }
+        }
+    }
+
     /// Build lods `start+1..=target` above the changed tiles at lod `start`, one level at a time.
     /// Within a level, the changed parents are composed in parallel on the pool.
     ///
-    /// `quarters` holds the in-memory 256×256 quarters of the changed tiles at `start` (the
-    /// tiles that are not in it are read from disk). Each level's quarters feed the next level,
-    /// so in-memory tiles are never decoded again.
+    /// `quarters` and `hquarters` hold the in-memory 256×256 colour and height quarters of the
+    /// changed tiles at `start` (tiles not in them are read from disk). Each level's quarters feed
+    /// the next level, so in-memory tiles are never decoded again. Height levels are only built
+    /// when heights are on; a colour and height tile of a parent is always built together.
     fn rebuild_levels(
         &self,
         world: &str,
         start: u32,
         changed: &[(i32, i32)],
         mut quarters: HashMap<(i32, i32), Image>,
+        mut hquarters: HashMap<(i32, i32), HeightImage>,
         target: u32,
     ) -> Result<()> {
+        let heights = self.opts.heights;
         let mut current: BTreeSet<(i32, i32)> = changed.iter().copied().collect();
         for lod in start + 1..=target {
             if current.is_empty() {
@@ -419,16 +499,32 @@ impl Engine {
                 current.iter().map(|&(x, z)| pyramid::parent(x, z)).collect::<BTreeSet<_>>().into_iter().collect();
             let keep = lod < target;
             let children = &quarters;
-            let built: Vec<((i32, i32), Option<Image>)> = self.pool.install(|| {
+            let hchildren = &hquarters;
+            type Built = ((i32, i32), Option<Image>, Option<HeightImage>);
+            let built: Vec<Built> = self.pool.install(|| {
                 parents
                     .par_iter()
-                    .map(|&(px, pz)| {
-                        rebuild_parent(&self.out_dir, world, lod, (px, pz), children, self.format, keep)
-                            .map(|q| ((px, pz), q))
+                    .map(|&(px, pz)| -> vibemap_render::Result<Built> {
+                        let c = rebuild_parent(&self.out_dir, world, lod, (px, pz), children, self.format, keep)?;
+                        let h = if heights {
+                            rebuild_parent_height(&self.out_dir, world, lod, (px, pz), hchildren, keep)?
+                        } else {
+                            None
+                        };
+                        Ok(((px, pz), c, h))
                     })
                     .collect::<vibemap_render::Result<Vec<_>>>()
             })?;
-            quarters = built.into_iter().filter_map(|(p, q)| q.map(|q| (p, q))).collect();
+            quarters = HashMap::new();
+            hquarters = HashMap::new();
+            for (p, c, h) in built {
+                if let Some(c) = c {
+                    quarters.insert(p, c);
+                }
+                if let Some(h) = h {
+                    hquarters.insert(p, h);
+                }
+            }
             current = parents.into_iter().collect();
         }
         Ok(())
@@ -537,6 +633,19 @@ mod tests {
         img
     }
 
+    /// Heights for a synthetic tile: 0 exactly where the colour is transparent, varied elsewhere.
+    fn synthetic_heights(img: &Image, seed: u32) -> HeightImage {
+        let data = img
+            .rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .map(|(i, p)| if p[3] == 0 { 0 } else { ((i as u32 * 97 + seed * 13) % 50_000 + 1) as u16 })
+            .collect();
+        HeightImage { width: img.width, height: img.height, data }
+    }
+
     /// The in-memory, level-parallel pyramid must produce exactly the tiles of the disk-based
     /// reference (`rebuild_ancestors`), for full and partial sets of changed regions, including
     /// negative coordinates, a fully transparent region and unchanged neighbours on disk.
@@ -557,18 +666,30 @@ mod tests {
                 let a = crate::testutil::TempDir::new("pyr-mem");
                 let b = crate::testutil::TempDir::new("pyr-disk");
                 for (i, &(x, z)) in regions.iter().chain(std::iter::once(&empty_region)).enumerate() {
-                    let img = if (x, z) == empty_region { Image::tile() } else { synthetic_tile(i as i32 + 1) };
+                    let (img, himg) = if (x, z) == empty_region {
+                        (Image::tile(), HeightImage::tile())
+                    } else {
+                        let img = synthetic_tile(i as i32 + 1);
+                        let himg = synthetic_heights(&img, i as u32 + 1);
+                        (img, himg)
+                    };
                     for dir in [a.path(), b.path()] {
                         write_tile(&tile_path(dir, world, 0, x, z, fmt.ext()), &img, fmt).unwrap();
+                        write_height_tile(&height_tile_path(dir, world, 0, x, z), &himg).unwrap();
                     }
                 }
 
                 // Quarters the render workers would have produced for the changed tiles.
                 let mut quarters = HashMap::new();
+                let mut hquarters = HashMap::new();
                 for &(x, z) in &changed {
                     let img = read_tile(&tile_path(a.path(), world, 0, x, z, fmt.ext()), fmt).unwrap();
                     if let Some(q) = img.as_ref().map(pyramid::downscale_half).filter(has_visible) {
                         quarters.insert((x, z), q);
+                    }
+                    let himg = read_height_tile(&height_tile_path(a.path(), world, 0, x, z)).unwrap();
+                    if let Some(q) = himg.as_ref().map(downscale_half_height).filter(has_height) {
+                        hquarters.insert((x, z), q);
                     }
                 }
 
@@ -581,10 +702,11 @@ mod tests {
                     2,
                 )
                 .unwrap();
-                engine.rebuild_levels(world, 0, &changed, quarters, max_lod).unwrap();
+                engine.rebuild_levels(world, 0, &changed, quarters, hquarters, max_lod).unwrap();
                 rebuild_ancestors(b.path(), world, &changed, max_lod, fmt).unwrap();
 
                 let mut compared = 0;
+                let mut compared_heights = 0;
                 for lod in 0..=max_lod {
                     for tx in -8..=4 {
                         for tz in -6..=4 {
@@ -603,10 +725,18 @@ mod tests {
                                     pb.is_some()
                                 ),
                             }
+                            let ha = read_height_tile(&height_tile_path(a.path(), world, lod, tx, tz)).unwrap();
+                            let hb = read_height_tile(&height_tile_path(b.path(), world, lod, tx, tz)).unwrap();
+                            assert_eq!(ha, hb, "height tile differs at lod {lod} ({tx},{tz}) {fmt:?}");
+                            compared_heights += usize::from(ha.is_some());
+                            // Heights are present exactly where the colour tile is.
+                            let colour = read_tile(&tile_path(a.path(), world, lod, tx, tz, fmt.ext()), fmt).unwrap();
+                            assert_eq!(colour.is_some(), ha.is_some(), "lod {lod} ({tx},{tz})");
                         }
                     }
                 }
                 assert!(compared > 0, "no tiles produced for {fmt:?}");
+                assert_eq!(compared, compared_heights, "every colour tile has a height tile");
             }
         }
     }

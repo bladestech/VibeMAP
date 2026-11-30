@@ -20,9 +20,10 @@ pub fn run(args: RenderArgs) -> Result<()> {
         bail!("invalid world name {world:?}: use letters, digits, '_', '-' and '.'");
     }
     let palette = load_palette(args.palette.as_deref())?;
+    let opts = RenderOptions { heights: !args.no_heights, ..RenderOptions::default() };
     let engine = Engine::new(
         palette,
-        RenderOptions::default(),
+        opts,
         args.format.into(),
         args.max_lod,
         args.out.clone(),
@@ -56,13 +57,14 @@ pub fn run(args: RenderArgs) -> Result<()> {
     )?;
     eprintln!();
     println!(
-        "rendered {world}: {} of {} regions changed, {} chunks, {:.2} s ({:.0} chunks/s), {:.1} MB lod-0 written",
+        "rendered {world}: {} of {} regions changed, {} chunks, {:.2} s ({:.0} chunks/s), {:.1} MB lod-0 written, {:.1} MB heights",
         report.regions_rendered,
         report.regions_total,
         report.chunks_rendered,
         started.elapsed().as_secs_f64(),
         report.chunks_per_sec(),
         report.bytes_written as f64 / 1_048_576.0,
+        report.height_bytes as f64 / 1_048_576.0,
     );
     Ok(())
 }

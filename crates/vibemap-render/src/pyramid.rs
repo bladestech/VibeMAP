@@ -3,8 +3,8 @@
 //! Downscale is a 2×2 box filter that averages only non-transparent pixels
 //! (a pixel is transparent only if all four sources are).
 
-use crate::encode::{read_tile, write_tile, Format};
-use crate::{tile_path, Image, Result, TILE_SIZE};
+use crate::encode::{read_height_tile, read_tile, write_height_tile, write_tile, Format};
+use crate::{height_tile_path, tile_path, HeightImage, Image, Result, TILE_SIZE};
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
@@ -115,6 +115,69 @@ pub fn has_visible(img: &Image) -> bool {
     img.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0)
 }
 
+/// Mean of the non-zero samples of a 2×2 block. 0 only when all four are 0, so "no data" stays
+/// "no data" and a single visible sample is never diluted by its empty neighbours.
+#[inline]
+fn mean_nonzero(p: [u16; 4]) -> u16 {
+    let mut sum = 0u32;
+    let mut n = 0u32;
+    for v in p {
+        if v != 0 {
+            sum += u32::from(v);
+            n += 1;
+        }
+    }
+    if n == 0 {
+        return 0;
+    }
+    // The mean of values in 1..=65535 is in that range; the cap only guards the cast.
+    ((sum + n / 2) / n).min(u32::from(u16::MAX)) as u16
+}
+
+/// True if any sample of `h` is non-zero.
+pub fn has_height(h: &HeightImage) -> bool {
+    h.data.iter().any(|&v| v != 0)
+}
+
+/// The 256×256 height quarter a height tile contributes to its parent: 2×2 [`mean_nonzero`] over
+/// `src`. Malformed input (odd or wrong-sized) yields a zeroed `width/2 × height/2` image.
+pub fn downscale_half_height(src: &HeightImage) -> HeightImage {
+    let (sw, sh) = (src.width as usize, src.height as usize);
+    let mut dst = HeightImage::new(src.width / 2, src.height / 2);
+    if sw == 0 || sh == 0 || sw % 2 != 0 || sh % 2 != 0 || src.data.len() != sw * sh {
+        return dst;
+    }
+    let qw = sw / 2;
+    for dy in 0..sh / 2 {
+        let top = &src.data[2 * dy * sw..(2 * dy + 1) * sw];
+        let bot = &src.data[(2 * dy + 1) * sw..(2 * dy + 2) * sw];
+        let out = &mut dst.data[dy * qw..(dy + 1) * qw];
+        for (dx, o) in out.iter_mut().enumerate() {
+            *o = mean_nonzero([top[2 * dx], top[2 * dx + 1], bot[2 * dx], bot[2 * dx + 1]]);
+        }
+    }
+    dst
+}
+
+/// Build a 512×512 height tile from up to four 256×256 quarters, NW, NE, SW, SE, as
+/// [`compose`] does for colour. Missing or wrong-sized quarters stay 0 (no data).
+pub fn compose_heights(quarters: [Option<&HeightImage>; 4]) -> HeightImage {
+    let mut dst = HeightImage::tile();
+    let (q, dst_w) = (QUARTER_SIZE as usize, TILE_SIZE as usize);
+    for (i, quarter) in quarters.into_iter().enumerate() {
+        let Some(src) = quarter else { continue };
+        if src.width != QUARTER_SIZE || src.height != QUARTER_SIZE || src.data.len() != q * q {
+            continue;
+        }
+        let (ox, oz) = ((i % 2) * q, (i / 2) * q);
+        for y in 0..q {
+            let d = (oz + y) * dst_w + ox;
+            dst.data[d..d + q].copy_from_slice(&src.data[y * q..(y + 1) * q]);
+        }
+    }
+    dst
+}
+
 /// Build and write one lod `lod` tile at `(px, pz)` from its four lod `lod-1` children.
 ///
 /// A child found in `quarters` (its 256×256 quarter, already in memory) is used directly. Any
@@ -157,13 +220,52 @@ pub fn rebuild_parent(
     Ok(None)
 }
 
-/// Rebuild lod 1..=max_lod tiles that are ancestors of the given lod-0 tiles. Each ancestor is
-/// rebuilt once even if several children changed. Reads children from disk, sequentially.
+/// Height counterpart of [`rebuild_parent`]: builds and writes one lod `lod` height tile at
+/// `(px, pz)` from its four children. Children in `quarters` are used directly; any other child is
+/// read from its height tile on disk, and a missing one counts as all zero (no data).
+///
+/// Returns the parent's height quarter when `keep_quarter` is set and it has data.
+pub fn rebuild_parent_height(
+    out: &Path,
+    world: &str,
+    lod: u32,
+    (px, pz): (i32, i32),
+    quarters: &HashMap<(i32, i32), HeightImage>,
+    keep_quarter: bool,
+) -> Result<Option<HeightImage>> {
+    let mut coords = [(0i32, 0i32); 4];
+    let mut loaded: [Option<HeightImage>; 4] = [None, None, None, None];
+    for i in 0..4 {
+        let c = (px * 2 + (i % 2) as i32, pz * 2 + (i / 2) as i32);
+        coords[i] = c;
+        if !quarters.contains_key(&c) {
+            let path = height_tile_path(out, world, lod - 1, c.0, c.1);
+            loaded[i] = read_height_tile(&path)?
+                .filter(|t| t.width == TILE_SIZE && t.height == TILE_SIZE)
+                .map(|t| downscale_half_height(&t));
+        }
+    }
+    let refs: [Option<&HeightImage>; 4] = std::array::from_fn(|i| quarters.get(&coords[i]).or(loaded[i].as_ref()));
+    let parent_img = compose_heights(refs);
+    write_height_tile(&height_tile_path(out, world, lod, px, pz), &parent_img)?;
+    if keep_quarter {
+        let q = downscale_half_height(&parent_img);
+        if has_height(&q) {
+            return Ok(Some(q));
+        }
+    }
+    Ok(None)
+}
+
+/// Rebuild lod 1..=max_lod tiles that are ancestors of the given lod-0 tiles, colour and height
+/// alike. Each ancestor is rebuilt once even if several children changed. Reads children from
+/// disk, sequentially.
 ///
 /// The engine uses the in-memory, level-parallel variant; this is the disk-only reference
 /// implementation with the same output.
 pub fn rebuild_ancestors(out: &Path, world: &str, changed: &[(i32, i32)], max_lod: u32, fmt: Format) -> Result<()> {
     let none = HashMap::new();
+    let none_heights: HashMap<(i32, i32), HeightImage> = HashMap::new();
     let mut current: BTreeSet<(i32, i32)> = changed.iter().copied().collect();
     for lod in 1..=max_lod {
         if current.is_empty() {
@@ -172,6 +274,7 @@ pub fn rebuild_ancestors(out: &Path, world: &str, changed: &[(i32, i32)], max_lo
         let parents: BTreeSet<(i32, i32)> = current.iter().map(|&(tx, tz)| parent(tx, tz)).collect();
         for &p in &parents {
             rebuild_parent(out, world, lod, p, &none, fmt, false)?;
+            rebuild_parent_height(out, world, lod, p, &none_heights, false)?;
         }
         current = parents;
     }
@@ -401,6 +504,110 @@ mod tests {
         assert!(q.rgba.iter().all(|&b| b == 0));
         let empty = downscale_half(&Image::new(0, 0));
         assert!(empty.rgba.is_empty());
+    }
+
+    fn uniform_h(size: u32, v: u16) -> HeightImage {
+        HeightImage { width: size, height: size, data: vec![v; (size * size) as usize] }
+    }
+
+    #[test]
+    fn height_mean_ignores_zeros_and_is_zero_only_if_all_zero() {
+        assert_eq!(mean_nonzero([0, 0, 0, 0]), 0);
+        // A single visible sample is not diluted by its empty neighbours.
+        assert_eq!(mean_nonzero([100, 0, 0, 0]), 100);
+        assert_eq!(mean_nonzero([100, 200, 0, 0]), 150);
+        // Rounds to nearest; a non-zero mean never becomes zero.
+        assert_eq!(mean_nonzero([1, 0, 0, 0]), 1);
+        assert_eq!(mean_nonzero([1, 2, 0, 0]), 2);
+        assert_eq!(mean_nonzero([3, 4, 0, 0]), 4);
+        assert_eq!(mean_nonzero([u16::MAX; 4]), u16::MAX);
+        assert_eq!(mean_nonzero([1, 2, 3, 4]), 3);
+    }
+
+    #[test]
+    fn downscale_height_quarter_and_malformed() {
+        let mut src = HeightImage::new(4, 4);
+        // Block (0,0): 10, 20, 30, 0 -> mean of the three non-zero samples = 20.
+        src.data[0] = 10;
+        src.data[1] = 20;
+        src.data[4] = 30;
+        // Block (1,0): all zero -> 0.
+        // Block (0,1): one sample 7 -> 7.
+        src.data[2 * 4] = 7;
+        // Block (1,1): all 65535 -> 65535.
+        for (x, y) in [(2, 2), (3, 2), (2, 3), (3, 3)] {
+            src.data[y * 4 + x] = u16::MAX;
+        }
+        let q = downscale_half_height(&src);
+        assert_eq!((q.width, q.height), (2, 2));
+        assert_eq!(q.data, vec![20, 0, 7, u16::MAX]);
+
+        let bad = downscale_half_height(&HeightImage { width: 3, height: 4, data: vec![9; 12] });
+        assert_eq!((bad.width, bad.height), (1, 2));
+        assert!(bad.data.iter().all(|&v| v == 0));
+        assert!(downscale_half_height(&HeightImage::new(0, 0)).data.is_empty());
+    }
+
+    #[test]
+    fn compose_heights_places_quarters_and_zero_fills_missing() {
+        let nw = uniform_h(256, 11);
+        let se = uniform_h(256, 44);
+        let bad = uniform_h(512, 9);
+        let p = compose_heights([Some(&nw), None, None, Some(&se)]);
+        assert_eq!((p.width, p.height), (512, 512));
+        let at = |x: usize, y: usize| p.data[y * 512 + x];
+        assert_eq!(at(0, 0), 11);
+        assert_eq!(at(255, 255), 11);
+        assert_eq!(at(256, 0), 0);
+        assert_eq!(at(0, 256), 0);
+        assert_eq!(at(511, 511), 44);
+        // Wrong-sized quarters are skipped.
+        assert!(compose_heights([Some(&bad), None, None, None]).data.iter().all(|&v| v == 0));
+        assert!(!has_height(&compose_heights([None; 4])));
+    }
+
+    #[test]
+    fn rebuild_parent_height_keeps_quarter_only_with_data() {
+        let tmp = TempDir::new("hparent");
+        let out = tmp.0.as_path();
+        // Children (0,0) = 100 and (1,1) = 300; (1,0) and (0,1) absent.
+        crate::encode::write_height_tile(&height_tile_path(out, "w", 0, 0, 0), &uniform_h(512, 100)).unwrap();
+        crate::encode::write_height_tile(&height_tile_path(out, "w", 0, 1, 1), &uniform_h(512, 300)).unwrap();
+        let none = HashMap::new();
+        let q = rebuild_parent_height(out, "w", 1, (0, 0), &none, true).unwrap().expect("has data");
+        assert_eq!((q.width, q.height), (256, 256));
+        assert_eq!(q.data[0], 100);
+        assert_eq!(q.data[255 * 256 + 255], 300);
+        assert_eq!(q.data[127 * 256 + 127], 100, "NW quadrant");
+        let parent = crate::encode::read_height_tile(&height_tile_path(out, "w", 1, 0, 0)).unwrap().unwrap();
+        assert_eq!(parent.data[0], 100);
+        assert_eq!(parent.data[511 * 512 + 511], 300);
+        assert_eq!(parent.data[10 * 512 + 300], 0, "NE quadrant (x 300, y 10) has no child");
+        // An all-empty parent writes nothing and keeps no quarter.
+        assert!(rebuild_parent_height(out, "w", 1, (5, 5), &none, true).unwrap().is_none());
+        assert!(!height_tile_path(out, "w", 1, 5, 5).exists());
+    }
+
+    /// The disk reference rebuild builds heights as well as colour, with missing children as zeros.
+    #[test]
+    fn rebuild_ancestors_builds_heights_with_missing_children() {
+        let tmp = TempDir::new("hancestors");
+        let out = tmp.0.as_path();
+        let fmt = Format::Png;
+        write_tile(&tile_path(out, "w", 0, 0, 0, "png"), &uniform(512, [9, 9, 9, 255]), fmt).unwrap();
+        write_tile(&tile_path(out, "w", 0, 1, 0, "png"), &uniform(512, [9, 9, 9, 255]), fmt).unwrap();
+        write_tile(&tile_path(out, "w", 0, 0, 1, "png"), &uniform(512, [9, 9, 9, 255]), fmt).unwrap();
+        crate::encode::write_height_tile(&height_tile_path(out, "w", 0, 0, 0), &uniform_h(512, 100)).unwrap();
+        crate::encode::write_height_tile(&height_tile_path(out, "w", 0, 1, 0), &HeightImage::new(512, 512)).unwrap();
+        crate::encode::write_height_tile(&height_tile_path(out, "w", 0, 0, 1), &uniform_h(512, 200)).unwrap();
+        rebuild_ancestors(out, "w", &[(0, 0), (1, 0), (0, 1)], 1, fmt).unwrap();
+
+        let h = crate::encode::read_height_tile(&height_tile_path(out, "w", 1, 0, 0)).unwrap().unwrap();
+        let at = |x: usize, y: usize| h.data[y * 512 + x];
+        assert_eq!(at(0, 0), 100);
+        assert_eq!(at(300, 0), 0);
+        assert_eq!(at(0, 300), 200);
+        assert_eq!(at(300, 300), 0, "SE child absent");
     }
 
     #[test]
