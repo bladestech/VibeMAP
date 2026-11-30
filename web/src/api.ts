@@ -1,11 +1,21 @@
 import type {
-  Settings, WorldMarkers, Widget, LiveHandlers, Delta, Player, TilesEvent, ConnectionStatus
+  Settings, WorldMarkers, Widget, LiveHandlers, Delta, Player, TilesEvent, ConnectionStatus,
+  MarkerOp, EditorLogin, EditorMe, EditorOpsResult
 } from './types';
 import type { TileImage } from './renderer';
+
+export interface EditorApi {
+  login(token: string): Promise<EditorLogin>;
+  me(session: string): Promise<EditorMe>;
+  logout(session: string): Promise<void>;
+  ops(session: string, ops: MarkerOp[]): Promise<EditorOpsResult>;
+}
 
 export interface Backend {
   kind: ConnectionStatus;
   settings: Settings;
+  /** Present when the editor API is available (live daemon or mock). */
+  editor: EditorApi | null;
   markers(world: string): Promise<WorldMarkers>;
   widgets(): Promise<Widget[]>;
   subscribe(h: LiveHandlers): void;
@@ -23,10 +33,45 @@ async function fetchJson<T>(url: string, timeoutMs = 3000): Promise<T> {
   } finally { clearTimeout(t); }
 }
 
+async function postJson<T>(url: string, body: unknown, session?: string, timeoutMs = 8000): Promise<T> {
+  const ctl = new AbortController();
+  const t = setTimeout(() => ctl.abort(), timeoutMs);
+  try {
+    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+    if (session) headers.Authorization = `Bearer ${session}`;
+    const res = await fetch(url, { method: 'POST', headers, body: JSON.stringify(body), signal: ctl.signal });
+    if (!res.ok) {
+      let msg = `${res.status}`;
+      try { const j = await res.json() as { message?: string; error?: string }; msg = j.message ?? j.error ?? msg; } catch { /* no body */ }
+      throw new Error(msg);
+    }
+    if (res.status === 204) return undefined as T;
+    return await res.json() as T;
+  } finally { clearTimeout(t); }
+}
+
+class HttpEditorApi implements EditorApi {
+  login(token: string): Promise<EditorLogin> { return postJson<EditorLogin>('api/editor/login', { token }); }
+  me(session: string): Promise<EditorMe> {
+    return fetchJsonAuth<EditorMe>('api/editor/me', session);
+  }
+  logout(session: string): Promise<void> { return postJson<void>('api/editor/logout', {}, session); }
+  ops(session: string, ops: MarkerOp[]): Promise<EditorOpsResult> {
+    return postJson<EditorOpsResult>('api/editor/ops', { ops }, session);
+  }
+}
+
+async function fetchJsonAuth<T>(url: string, session: string): Promise<T> {
+  const res = await fetch(url, { headers: { Authorization: `Bearer ${session}` }, cache: 'no-cache' });
+  if (!res.ok) throw new Error(`${res.status}`);
+  return await res.json() as T;
+}
+
 /** Real daemon (SSE) or static hosting (polling players.json). */
 class HttpBackend implements Backend {
   kind: ConnectionStatus;
   settings: Settings;
+  editor: EditorApi | null;
   private live: boolean;
   private es: EventSource | null = null;
   private pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -40,6 +85,7 @@ class HttpBackend implements Backend {
     this.live = live;
     this.kind = live ? 'connecting' : 'static';
     this.format = settings.format === 'png' ? 'png' : 'webp';
+    this.editor = live && settings.editor === true ? new HttpEditorApi() : null;
   }
 
   markers(world: string): Promise<WorldMarkers> {

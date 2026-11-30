@@ -29,6 +29,15 @@ hillshade lighting in 2D and 3D, with an adjustable sun (and optionally the serv
   (`R16`/`RG8` unpacked); grid resolution chosen by lod and distance (e.g. 64×64 to 256×256
   vertices per tile); skirts at tile edges to hide cracks; use parent lod heights as a fallback
   while children load, just like colour.
+- **Cinematic entry orbit (Google Earth style).** Switching to 3D swings the camera on a spring
+  from top-down to a tilted view (about 45–55° pitch, slight overshoot), then starts a slow, smooth
+  **auto-orbit** around the point at the centre of the screen (about 6–10°/s, eased in from 0 so it
+  never starts abruptly; the target point stays fixed and terrain height at the target is respected).
+  The moment the user grabs the map (pointer down, touch, wheel, or any camera key), the orbit stops
+  without a jolt: hand the current angular velocity to the drag/inertia system, so it feels like
+  catching a spinning globe. It never resumes on its own, except an optional "Orbit" button and a
+  preference to re-arm after N seconds idle (default off). Respect `prefers-reduced-motion`: jump
+  straight to the tilted view and skip the orbit.
 - **Live hillshade** in the fragment shader from height gradients (central differences, scaled by
   lod): Lambert lighting with an ambient term; sun azimuth/elevation adjustable; optional
   "sync with server time" using the Clock widget's world time (sunrise in the east, sunset in the west,

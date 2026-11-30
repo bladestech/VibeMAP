@@ -112,3 +112,56 @@ export function storageGet(key: string): string | null {
 export function storageSet(key: string, value: string): void {
   try { localStorage.setItem(key, value); } catch { /* private mode */ }
 }
+
+/** Short unique id (editor markers/layers, waypoints). */
+export function uid(prefix = ''): string {
+  let r: string;
+  try { r = crypto.randomUUID().slice(0, 8); }
+  catch { r = Math.random().toString(36).slice(2, 10); }
+  return prefix ? `${prefix}-${r}` : r;
+}
+
+/**
+ * Subsequence fuzzy match. Returns a score (higher = better) or null when the
+ * query is not a subsequence of the text. Contiguous and word-start matches rank higher.
+ */
+export function fuzzyScore(query: string, text: string): number | null {
+  if (!query) return 0;
+  const q = query.toLowerCase(), t = text.toLowerCase();
+  let ti = 0, score = 0, streak = 0, prev = -2;
+  for (let qi = 0; qi < q.length; qi++) {
+    const ch = q[qi];
+    let found = -1;
+    while (ti < t.length) { if (t[ti] === ch) { found = ti; break; } ti++; }
+    if (found < 0) return null;
+    if (found === prev + 1) { streak++; score += 6 + streak * 2; }
+    else { streak = 0; score += 1; }
+    if (found === 0 || /[\s/_:-]/.test(t[found - 1])) score += 8;
+    score -= Math.min(4, found - (prev + 1)) * 0.3;
+    prev = found; ti = found + 1;
+  }
+  score -= t.length * 0.05;
+  return score;
+}
+
+export interface ParsedCoords { x: number; z: number; y?: number }
+
+/** Parse "x z", "x, z", "x y z", "/tp x y z", "/tp <name> x y z" into map coords. */
+export function parseCoords(input: string): ParsedCoords | null {
+  let s = input.trim();
+  if (!s) return null;
+  s = s.replace(/^\/?(tp|teleport)\s+/i, '');
+  // Drop a leading player name token if followed by numbers.
+  const tokens = s.split(/[\s,]+/).filter(Boolean);
+  const nums: number[] = [];
+  for (const tok of tokens) {
+    const n = Number(tok);
+    if (Number.isFinite(n)) nums.push(n);
+    else if (nums.length === 0) continue; // leading name
+    else return null;
+  }
+  if (nums.length === 2) return { x: nums[0], z: nums[1] };
+  if (nums.length === 3) return { x: nums[0], y: nums[1], z: nums[2] };
+  if (nums.length === 1) return { x: nums[0], z: nums[0] };
+  return null;
+}

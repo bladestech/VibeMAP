@@ -2,6 +2,7 @@ import type { Camera } from './camera';
 import type { Marker, Pos } from './types';
 import { parseColor, rgba, type RGBA, clamp } from './util';
 import { iconPath2D, hasIcon } from './icons';
+import { pointInRing, distToSegment } from './geometry';
 
 export interface OverlayPalette {
   labelFill: string;
@@ -81,6 +82,8 @@ export class MarkerOverlay {
   hoverId: string | null = null;
   palette: OverlayPalette;
   spawn: Pos | null = null;
+  /** Extra pass drawn on top (editor handles, draft shapes, measure ruler). CSS-pixel space. */
+  extraDraw: ((ctx: CanvasRenderingContext2D, cam: Camera) => void) | null = null;
 
   constructor(canvas: HTMLCanvasElement, palette: OverlayPalette) {
     this.canvas = canvas;
@@ -203,6 +206,8 @@ export class MarkerOverlay {
         ctx.fillStyle = this.palette.spawn; ctx.fill();
       }
     }
+
+    if (this.extraDraw) this.extraDraw(ctx, cam);
   }
 
   private drawGrid(cam: Camera): void {
@@ -335,22 +340,4 @@ export class MarkerOverlay {
     }
     return null;
   }
-}
-
-function pointInRing(x: number, z: number, ring: Pos[]): boolean {
-  let inside = false;
-  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
-    const a = ring[i], b = ring[j];
-    if ((a.z > z) !== (b.z > z) && x < ((b.x - a.x) * (z - a.z)) / (b.z - a.z) + a.x) inside = !inside;
-  }
-  return inside;
-}
-
-function distToSegment(x: number, z: number, a: Pos, b: Pos): number {
-  const dx = b.x - a.x, dz = b.z - a.z;
-  const l2 = dx * dx + dz * dz;
-  if (l2 === 0) return Math.hypot(x - a.x, z - a.z);
-  let t = ((x - a.x) * dx + (z - a.z) * dz) / l2;
-  t = clamp(t, 0, 1);
-  return Math.hypot(x - (a.x + t * dx), z - (a.z + t * dz));
 }

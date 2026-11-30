@@ -11,6 +11,7 @@ interface Node {
   count: number;
   isLayer: boolean;
   parent: Node | null;
+  owner: string | null;
 }
 
 type TriState = 'true' | 'false' | 'mixed';
@@ -26,6 +27,7 @@ export class LayerPanel {
   private treeHost: HTMLElement;
   private nodes: Node[] = [];
   private vis = new Map<string, boolean>();
+  private parentOf = new Map<string, string | null>();
   private triEls = new Map<string, HTMLButtonElement>();
   private query = '';
   private collapsed = new Set<string>();
@@ -74,10 +76,25 @@ export class LayerPanel {
   }
 
   setData(layers: Layer[], markers: Marker[]): void {
-    this.nodes = layers
-      .slice()
-      .sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0))
-      .map(l => this.buildNode(l, markers));
+    const sorted = layers.slice().sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+    this.parentOf.clear();
+    const nodeById = new Map<string, Node>();
+    for (const l of sorted) {
+      this.parentOf.set(l.id, l.parent ?? null);
+      nodeById.set(l.id, this.buildNode(l, markers));
+    }
+    const roots: Node[] = [];
+    for (const l of sorted) {
+      const node = nodeById.get(l.id)!;
+      const parentNode = l.parent ? nodeById.get(l.parent) : undefined;
+      if (parentNode && parentNode !== node) {
+        node.parent = parentNode;
+        parentNode.children.push(node);
+      } else {
+        roots.push(node);
+      }
+    }
+    this.nodes = roots;
     const total = markers.length;
     const sub = this.root.querySelector('#layer-count');
     if (sub) sub.textContent = `${formatInt(total)} markers`;
@@ -88,7 +105,8 @@ export class LayerPanel {
     const layerKey = layer.id;
     if (!this.vis.has(layerKey)) this.vis.set(layerKey, layer.default_visible !== false);
     const node: Node = {
-      key: layerKey, label: layer.label, icon: 'layers', children: [], count: 0, isLayer: true, parent: null
+      key: layerKey, label: layer.label, icon: 'layers', children: [], count: 0, isLayer: true, parent: null,
+      owner: layer.owner ?? null
     };
     const walk = (cats: Category[], path: string, parent: Node): Node[] =>
       cats.map(c => {
@@ -97,7 +115,7 @@ export class LayerPanel {
         if (!this.vis.has(key)) this.vis.set(key, c.default_visible !== false);
         const n: Node = {
           key, label: c.label, icon: c.icon && hasIcon(c.icon) ? c.icon : null,
-          children: [], count: 0, isLayer: false, parent
+          children: [], count: 0, isLayer: false, parent, owner: null
         };
         n.children = walk(c.children ?? [], p, n);
         return n;
@@ -162,7 +180,14 @@ export class LayerPanel {
   }
 
   isVisible(m: Marker): boolean {
-    if (this.vis.get(m.layer) === false) return false;
+    // A marker shows only when its layer and every ancestor layer are visible.
+    let lid: string | null | undefined = m.layer;
+    const guard = new Set<string>();
+    while (lid && !guard.has(lid)) {
+      guard.add(lid);
+      if (this.vis.get(lid) === false) return false;
+      lid = this.parentOf.get(lid);
+    }
     const path = m.category ?? '';
     if (!path) return true;
     let acc = '';
@@ -256,6 +281,13 @@ export class LayerPanel {
     }
     label.title = n.label;
     row.appendChild(label);
+
+    if (n.isLayer && n.owner === 'editor') {
+      const badge = el('span', 'tree-edit-badge');
+      badge.innerHTML = iconSvg('edit', 11);
+      badge.title = 'Editor layer';
+      row.appendChild(badge);
+    }
 
     const count = el('span', 'tree-count');
     count.textContent = formatInt(n.count);

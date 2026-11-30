@@ -1,11 +1,11 @@
 import './style.css';
 import type { Backend } from './api';
 import { createBackend } from './api';
-import type { Settings, WorldInfo, Marker, Layer, Player, Delta, MarkerOp, Pos, ConnectionStatus } from './types';
+import type { Settings, WorldInfo, Marker, Layer, Player, Delta, MarkerOp, Pos, ConnectionStatus, HashPin } from './types';
 import { Camera } from './camera';
 import { TileRenderer } from './renderer';
 import { MarkerOverlay, type OverlayPalette } from './overlay';
-import { Input } from './input';
+import { Input, type GestureInterceptor } from './input';
 import { LayerPanel, PlayerPanel } from './panels';
 import { WidgetHost } from './widgets';
 import { PlayerMarkers } from './players';
@@ -13,6 +13,14 @@ import { Popup, Tooltip } from './popup';
 import { Theme, toast, initToasts } from './ui';
 import { el, clamp, cssVar, formatInt } from './util';
 import { iconSvg } from './icons';
+import { shapeCentroid } from './geometry';
+import { EditorController } from './editor';
+import { EditorUI } from './editui';
+import { SearchPalette } from './search';
+import { MeasureTool } from './measure';
+import { Minimap } from './minimap';
+import { Waypoints } from './waypoints';
+import { Pulse } from './pulse';
 
 const app = document.getElementById('app')!;
 
@@ -52,6 +60,15 @@ navbar.innerHTML = `
   <div class="nav-spacer"></div>
   <div class="conn" title="Connection status"><span class="conn-dot"></span><span class="conn-text">…</span></div>
   <div class="nav-sep"></div>
+  <button class="btn nav-search" aria-label="Search (Ctrl+K)">
+    ${iconSvg('search', 17)}<span class="nav-label">Search</span><span class="nav-kbd">⌘K</span>
+  </button>
+  <button class="btn nav-measure" aria-pressed="false" aria-label="Measure distance">
+    ${iconSvg('ruler', 17)}<span class="nav-label">Measure</span>
+  </button>
+  <button class="btn nav-waypoints" aria-pressed="false" aria-label="Toggle waypoints">
+    ${iconSvg('waypoint', 17)}<span class="nav-label">Waypoints</span><span class="badge" hidden>0</span>
+  </button>
   <button class="btn nav-players" aria-pressed="false" aria-label="Toggle player list">
     ${iconSvg('users', 17)}<span class="nav-label">Players</span><span class="badge" hidden>0</span>
   </button>
@@ -68,6 +85,7 @@ hud.innerHTML = `
   <div class="hud-coords"><span><span class="ax">X</span> <b class="cx">0</b></span><span><span class="ax">Z</span> <b class="cz">0</b></span></div>
   <span class="hud-zoom">×1.00</span>
   <div class="scalebar"><div class="scalebar-line" style="width:80px"></div><span class="scalebar-text">80 blocks</span></div>
+  <div class="hud-convert" hidden></div>
 `;
 app.appendChild(hud);
 
@@ -108,6 +126,8 @@ let hoverDirty = false;
 let hoverId: string | null = null;
 const mouse = { x: 0, y: 0, inside: false };
 let wasFollowing: string | null = null;
+let activePin: HashPin | null = null;
+let lastPlayers: Player[] = [];
 
 function paletteFromTheme(): OverlayPalette {
   return {
@@ -143,6 +163,80 @@ theme.onChange = () => {
 };
 theme.onChange();
 
+// ---------- round-2 features ----------
+const pulse = new Pulse();
+const measure = new MeasureTool({ cam, invalidate: () => { overlayDirty = true; } });
+
+const editor: EditorController = new EditorController({
+  world: () => world,
+  layers: () => layers,
+  markers: () => markers,
+  visibleMarkers: () => overlay.items,
+  cam,
+  overlay,
+  editorApi: () => backend?.editor ?? null,
+  applyOps: ops => applyMarkerOps(ops),
+  refresh: () => refreshVisible(),
+  invalidate: () => { overlayDirty = true; },
+  previewFor: (m: Marker): Marker | null => editor.previewFor(m),
+  openSheet: () => editorUI.sync(),
+  stateChanged: () => { editorUI.sync(); overlayDirty = true; },
+  pulse: pos => pulse.trigger(pos)
+});
+const editorUI = new EditorUI(editor, app, () => layers, () => world);
+editorUI.mountEnterButton(() => editorUI.openLogin());
+
+const waypoints = new Waypoints({
+  cam,
+  world: () => world,
+  worlds: () => settings?.worlds.map(w => w.name) ?? [],
+  flyTo: (x, z, zoom) => { stopFollow(false); cam.flyTo(x, z, zoom); },
+  pulse: pos => pulse.trigger(pos),
+  setWorld: name => { void setWorld(name); },
+  pinUrl: wp => `${location.origin}${location.pathname}#${encodeURIComponent(wp.world)};${wp.x};${wp.z};${Math.max(cam.zoom, 0.5).toFixed(2)};pin=${wp.x},${wp.z},${encodeURIComponent(wp.name)}`,
+  copy: text => void copyText(text, 'Waypoint link copied')
+}, app);
+
+const minimap = new Minimap({
+  cam,
+  world: () => world,
+  maxLod: () => settings?.max_lod ?? 6,
+  tileSize: () => settings?.tile_size ?? 512,
+  loadTile: (w, l, x, z) => backend ? backend.loadTile(w, l, x, z, 0) : Promise.resolve(null),
+  navigate: (x, z) => { stopFollow(false); cam.flyTo(x, z); }
+}, app);
+
+const search = new SearchPalette({
+  cam,
+  players: () => lastPlayers,
+  markers: () => markers,
+  layers: () => layers,
+  world: () => world,
+  worlds: () => settings?.worlds ?? [],
+  flyTo: (x, z, zoom) => { stopFollow(false); cam.flyTo(x, z, zoom); },
+  pulse: pos => pulse.trigger(pos),
+  followPlayer: uuid => startFollow(uuid),
+  openMarker: m => popup.show(m, markerAnchor(m)),
+  setWorld: name => { void setWorld(name); },
+  focusLayer: layerId => {
+    const ms = markers.filter(m => m.layer === layerId);
+    if (ms.length) {
+      const c = shapeCentroid(ms[0]);
+      stopFollow(false);
+      cam.flyTo(c.x, c.z, Math.max(cam.zoom, 0));
+      pulse.trigger(c);
+    }
+    if (openPanel !== 'layers') togglePanel('layers');
+  }
+}, app);
+
+overlay.extraDraw = (ctx, c) => {
+  editor.drawExtra(ctx, c);
+  measure.draw(ctx, c);
+  waypoints.draw(ctx, c);
+  pulse.draw(ctx, c, performance.now());
+};
+
 // ---------- helpers ----------
 const worldInfo = (name: string): WorldInfo | undefined => settings?.worlds.find(w => w.name === name);
 
@@ -160,7 +254,7 @@ function applyBounds(): void {
 }
 
 function refreshVisible(): void {
-  overlay.items = markers.filter(m => layerPanel.isVisible(m));
+  overlay.items = markers.filter(m => layerPanel.isVisible(m)).map(m => editor.previewFor(m) ?? m);
   overlayDirty = true;
 }
 
@@ -168,23 +262,33 @@ function markerAnchor(m: Marker): Pos {
   if (m.type === 'point' && m.pos) return m.pos;
   if (m.type === 'circle' && m.center) return m.center;
   if (m.type === 'rect' && m.min && m.max) return { x: (m.min.x + m.max.x) / 2, z: (m.min.z + m.max.z) / 2 };
-  if (m.points && m.points.length) {
-    let x = 0, z = 0;
-    for (const p of m.points) { x += p.x; z += p.z; }
-    return { x: x / m.points.length, z: z / m.points.length };
-  }
-  return { x: cam.cx, z: cam.cz };
+  return shapeCentroid(m);
 }
 
 // ---------- hash ----------
-function parseHash(): { world?: string; x?: number; z?: number; zoom?: number } {
+function parseHash(): { world?: string; x?: number; z?: number; zoom?: number; pin?: HashPin } {
   const h = location.hash.replace(/^#/, '');
-  if (!h) return {};
+  if (!h || h.startsWith('editor=')) return {};
   const parts = h.split(';');
   if (parts.length < 4) return {};
   const x = parseFloat(parts[1]), z = parseFloat(parts[2]), zoom = parseFloat(parts[3]);
   if (!Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(zoom)) return {};
-  return { world: decodeURIComponent(parts[0]), x, z, zoom };
+  let pin: HashPin | undefined;
+  const pinPart = parts.find(p => p.startsWith('pin='));
+  if (pinPart) {
+    const seg = pinPart.slice(4).split(',');
+    const px = parseFloat(seg[0]), pz = parseFloat(seg[1]);
+    if (Number.isFinite(px) && Number.isFinite(pz)) {
+      pin = { x: px, z: pz, name: seg.slice(2).join(',') ? decodeURIComponent(seg.slice(2).join(',')) : 'Shared pin' };
+    }
+  }
+  return { world: decodeURIComponent(parts[0]), x, z, zoom, pin };
+}
+
+function hashString(): string {
+  let h = `#${encodeURIComponent(world)};${cam.cx.toFixed(1)};${cam.cz.toFixed(1)};${cam.zoom.toFixed(2)}`;
+  if (activePin) h += `;pin=${activePin.x},${activePin.z},${encodeURIComponent(activePin.name)}`;
+  return h;
 }
 
 const writeHash = (() => {
@@ -194,57 +298,73 @@ const writeHash = (() => {
     const now = performance.now();
     if (now - lastWrite < 800) return;
     lastWrite = now;
-    const h = `#${encodeURIComponent(world)};${cam.cx.toFixed(1)};${cam.cz.toFixed(1)};${cam.zoom.toFixed(2)}`;
+    const h = hashString();
     if (location.hash !== h) history.replaceState(null, '', h);
   };
 })();
 
 function viewUrl(): string {
-  return `${location.origin}${location.pathname}#${encodeURIComponent(world)};${cam.cx.toFixed(1)};${cam.cz.toFixed(1)};${cam.zoom.toFixed(2)}`;
+  return `${location.origin}${location.pathname}${hashString()}`;
 }
 
-async function copyLink(): Promise<void> {
-  const url = viewUrl();
+async function copyText(text: string, msg = 'Link to this view copied'): Promise<void> {
   try {
-    await navigator.clipboard.writeText(url);
-    toast('Link to this view copied', 'link');
+    await navigator.clipboard.writeText(text);
+    toast(msg, 'link');
   } catch {
     const ta = el('textarea');
-    ta.value = url;
+    ta.value = text;
     ta.style.position = 'fixed';
     ta.style.opacity = '0';
     document.body.appendChild(ta);
     ta.select();
-    try { document.execCommand('copy'); toast('Link to this view copied', 'link'); }
+    try { document.execCommand('copy'); toast(msg, 'link'); }
     catch { toast('Could not copy — URL is in the address bar', 'info'); }
     ta.remove();
   }
+}
+
+async function copyLink(): Promise<void> {
+  await copyText(viewUrl());
   writeHash();
 }
 
 // ---------- panels ----------
-let openPanel: 'layers' | 'players' | null = null;
-function togglePanel(which: 'layers' | 'players'): void {
-  const btn = navbar.querySelector(which === 'layers' ? '.nav-layers' : '.nav-players') as HTMLElement;
+let openPanel: 'layers' | 'players' | 'waypoints' | null = null;
+function panelFor(which: 'layers' | 'players' | 'waypoints'): { close(): void; root: HTMLElement } {
+  return which === 'layers' ? layerPanel : which === 'players' ? playerPanel : waypoints;
+}
+function navBtn(which: 'layers' | 'players' | 'waypoints'): HTMLElement {
+  return navbar.querySelector(which === 'layers' ? '.nav-layers' : which === 'players' ? '.nav-players' : '.nav-waypoints') as HTMLElement;
+}
+function togglePanel(which: 'layers' | 'players' | 'waypoints'): void {
+  const btn = navBtn(which);
   if (openPanel === which) {
-    (which === 'layers' ? layerPanel : playerPanel).close();
+    panelFor(which).close();
     openPanel = null;
     btn.setAttribute('aria-pressed', 'false');
     return;
   }
   if (openPanel) {
-    (openPanel === 'layers' ? layerPanel : playerPanel).close();
-    (navbar.querySelector(openPanel === 'layers' ? '.nav-layers' : '.nav-players') as HTMLElement)
-      .setAttribute('aria-pressed', 'false');
+    panelFor(openPanel).close();
+    navBtn(openPanel).setAttribute('aria-pressed', 'false');
   }
   openPanel = which;
   btn.setAttribute('aria-pressed', 'true');
-  const node = which === 'layers' ? layerPanel.root : playerPanel.root;
+  const node = panelFor(which).root;
   node.classList.remove('closing');
   app.appendChild(node);
+  if (which === 'waypoints') syncWaypointBadge();
 }
 layerPanel.onClose = () => { if (openPanel === 'layers') togglePanel('layers'); };
 playerPanel.onClose = () => { if (openPanel === 'players') togglePanel('players'); };
+waypoints.onClose = () => { if (openPanel === 'waypoints') togglePanel('waypoints'); };
+
+function syncWaypointBadge(): void {
+  const badge = navbar.querySelector('.nav-waypoints .badge') as HTMLElement;
+  badge.hidden = waypoints.list.length === 0;
+  badge.textContent = String(waypoints.list.length);
+}
 
 // ---------- world switching ----------
 const worldSelect = navbar.querySelector('.world-select') as HTMLElement;
@@ -318,10 +438,11 @@ async function setWorld(name: string, keepView = false): Promise<void> {
     cam.targetZoom = clamp(cam.targetZoom, cam.minZoom, cam.maxZoom);
   }
   const wm = await backend!.markers(name);
-  if (world !== name) return; // switched again while loading
+  if (world !== name) return;
   layers = wm.layers;
   markers = wm.markers;
   layerPanel.setData(layers, markers);
+  if (editor.active) { editor.ensureActiveLayer(); editor.select(null); editorUI.sync(); }
   refreshVisible();
   writeHash();
 }
@@ -354,8 +475,6 @@ playerMarkers.onFollow = uuid => startFollow(uuid);
 playerPanel.onFollow = uuid => startFollow(uuid);
 
 // ---------- live data ----------
-let lastPlayers: Player[] = [];
-
 function applyMarkerOps(ops: MarkerOp[]): void {
   let layersChanged = false;
   for (const op of ops) {
@@ -392,6 +511,7 @@ function applyMarkerOps(ops: MarkerOp[]): void {
     }
   }
   if (layersChanged) layerPanel.setData(layers, markers);
+  if (editor.active) { editor.ensureActiveLayer(); editorUI.sync(); }
   refreshVisible();
 }
 
@@ -401,6 +521,7 @@ async function resync(): Promise<void> {
   layers = wm.layers;
   markers = wm.markers;
   layerPanel.setData(layers, markers);
+  if (editor.active) { editor.ensureActiveLayer(); editorUI.sync(); }
   refreshVisible();
   widgetHost.setWidgets(ws);
 }
@@ -420,16 +541,70 @@ function setConn(status: ConnectionStatus): void {
     : 'Connecting…';
 }
 
+// ---------- context menu ----------
+let ctxMenu: HTMLElement | null = null;
+function closeCtxMenu(): void {
+  if (!ctxMenu) return;
+  const m = ctxMenu;
+  ctxMenu = null;
+  m.classList.add('closing');
+  setTimeout(() => m.remove(), 130);
+}
+function showContextMenu(sx: number, sy: number): void {
+  closeCtxMenu();
+  const w = cam.screenToWorld(sx, sy);
+  const r = map.getBoundingClientRect();
+  const menu = el('div', 'ctx-menu glass');
+  menu.setAttribute('role', 'menu');
+  const item = (icon: string, label: string, fn: () => void) => {
+    const b = el('button', 'ctx-item', { role: 'menuitem' });
+    b.innerHTML = iconSvg(icon, 15);
+    b.appendChild(el('span')).textContent = label;
+    b.addEventListener('click', () => { closeCtxMenu(); fn(); });
+    menu.appendChild(b);
+  };
+  item('waypoint', 'Add waypoint here', () => { waypoints.add(w.x, w.z, world); syncWaypointBadge(); });
+  item('copy', 'Copy coordinates', () => void copyText(`${Math.round(w.x)}, ${Math.round(w.z)}`, 'Coordinates copied'));
+  item('ruler', 'Measure from here', () => {
+    if (editor.active) { toast('Leave the editor to use the ruler', 'info'); return; }
+    measure.startAt(w);
+    navbar.querySelector('.nav-measure')!.setAttribute('aria-pressed', 'true');
+    navbar.querySelector('.nav-measure')!.classList.add('on');
+  });
+  if (editor.active) {
+    menu.appendChild(el('div', 'ctx-sep'));
+    item('pin', 'Add marker here', () => editor.placeMarkerHere(w));
+  }
+  app.appendChild(menu);
+  const mw = menu.offsetWidth || 200, mh = menu.offsetHeight || 160;
+  menu.style.left = `${clamp(sx + r.left, 8, window.innerWidth - mw - 8)}px`;
+  menu.style.top = `${clamp(sy + r.top, 60, window.innerHeight - mh - 8)}px`;
+  ctxMenu = menu;
+  setTimeout(() => {
+    const onDoc = (e: PointerEvent) => {
+      if (!menu.contains(e.target as Node)) { closeCtxMenu(); document.removeEventListener('pointerdown', onDoc); }
+    };
+    document.addEventListener('pointerdown', onDoc);
+  }, 0);
+}
+
 // ---------- input ----------
+const gesture: GestureInterceptor = {
+  active: () => editor.active || measure.enabled,
+  down: (sx, sy, e) => editor.active ? editor.down(sx, sy, e) : measure.down(sx, sy, e),
+  move: (sx, sy, e) => { if (editor.active) editor.move(sx, sy, e); else measure.move(sx, sy, e); },
+  up: (sx, sy, e) => { if (editor.active) editor.up(sx, sy, e); else measure.up(); },
+  dbl: (sx, sy) => editor.active ? editor.dbl(sx, sy) : measure.dbl(sx, sy),
+  cancel: () => { if (editor.active) editor.cancel(); else measure.cancel(); }
+};
+
 const input = new Input(map, cam, {
   click(sx, sy) {
     closeWorldMenu();
+    if (editor.active && editor.tool === 'select' && editor.clickSelect(sx, sy)) return;
     const hit = overlay.hitTest(sx, sy, cam);
-    if (hit) {
-      popup.show(hit, markerAnchor(hit));
-    } else {
-      popup.hide();
-    }
+    if (hit) popup.show(hit, markerAnchor(hit));
+    else popup.hide();
   },
   hover(sx, sy) {
     mouse.x = sx; mouse.y = sy; mouse.inside = true;
@@ -444,16 +619,31 @@ const input = new Input(map, cam, {
     if (info) { stopFollow(false); cam.flyTo(info.spawn[0], info.spawn[2], -1.2); }
   },
   escape() {
+    if (ctxMenu) { closeCtxMenu(); return; }
+    if (search.open_) { search.close(); return; }
+    if (editorUI.modalOpen) { editorUI.closeModal(); return; }
+    if (measure.hasPoints) { measure.clear(); return; }
     if (popup.open) popup.hide();
     else if (openPanel) togglePanel(openPanel);
     closeWorldMenu();
   },
-  interact() { closeWorldMenu(); }
+  interact() { closeWorldMenu(); closeCtxMenu(); },
+  contextMenu(sx, sy) { showContextMenu(sx, sy); }
 });
-void input;
+input.setGesture(gesture);
 
 navbar.querySelector('.nav-layers')!.addEventListener('click', () => togglePanel('layers'));
 navbar.querySelector('.nav-players')!.addEventListener('click', () => togglePanel('players'));
+navbar.querySelector('.nav-waypoints')!.addEventListener('click', () => togglePanel('waypoints'));
+navbar.querySelector('.nav-search')!.addEventListener('click', () => search.open());
+navbar.querySelector('.nav-measure')!.addEventListener('click', () => {
+  if (editor.active) { toast('Leave the editor to use the ruler', 'info'); return; }
+  const on = measure.toggle();
+  const btn = navbar.querySelector('.nav-measure')!;
+  btn.setAttribute('aria-pressed', String(on));
+  btn.classList.toggle('on', on);
+  if (on) toast('Click points to measure · double-click to close an area · Esc clears', 'ruler');
+});
 navbar.querySelector('.nav-theme')!.addEventListener('click', () => {
   const mode = theme.cycle();
   toast(`Theme: ${mode}`, theme.icon());
@@ -483,6 +673,7 @@ doResize();
 const hudCx = hud.querySelector('.cx') as HTMLElement;
 const hudCz = hud.querySelector('.cz') as HTMLElement;
 const hudZoom = hud.querySelector('.hud-zoom') as HTMLElement;
+const hudConvert = hud.querySelector('.hud-convert') as HTMLElement;
 const scaleLine = hud.querySelector('.scalebar-line') as HTMLElement;
 const scaleText = hud.querySelector('.scalebar-text') as HTMLElement;
 let lastHud = 0;
@@ -500,6 +691,16 @@ function updateHud(now: number): void {
   for (const m of [1, 2, 5, 10]) { if (pow * m <= target) nice = pow * m; }
   scaleLine.style.width = `${Math.max(12, nice * cam.scale)}px`;
   scaleText.textContent = `${formatInt(nice)} blocks`;
+  const dim = worldInfo(world)?.dimension;
+  if (dim === 'minecraft:the_nether') {
+    hudConvert.hidden = false;
+    hudConvert.textContent = `Overworld ×8 · ${formatInt(p.x * 8)}, ${formatInt(p.z * 8)}`;
+  } else if (dim === 'minecraft:overworld') {
+    hudConvert.hidden = false;
+    hudConvert.textContent = `Nether ÷8 · ${formatInt(p.x / 8)}, ${formatInt(p.z / 8)}`;
+  } else {
+    hudConvert.hidden = true;
+  }
 }
 
 // ---------- main loop ----------
@@ -513,6 +714,7 @@ function frame(now: number): void {
   last = now;
   cam.update(dt);
   const camDirty = cam.consumeDirty();
+  if (pulse.active) overlayDirty = true;
 
   if (wasFollowing && !cam.follow) stopFollow(true);
 
@@ -527,7 +729,7 @@ function frame(now: number): void {
         overlay.hoverId = id;
         map.classList.toggle('pointing', !!id);
       }
-      if (hit?.tooltip) {
+      if (hit?.tooltip && !editor.active) {
         const r = map.getBoundingClientRect();
         tooltip.show(hit.tooltip, mouse.x + r.left, mouse.y + r.top);
       } else tooltip.hide();
@@ -544,6 +746,7 @@ function frame(now: number): void {
   }
   widgetHost.frame(cam, world, now);
   popup.frame(cam);
+  minimap.frame();
   updateHud(now);
   if (camDirty || wasFollowing) writeHash();
 }
@@ -590,11 +793,15 @@ async function init(): Promise<void> {
   const info = worldInfo(world);
   const spawn: Pos = info ? { x: info.spawn[0], z: info.spawn[2] } : { x: 0, z: 0 };
   overlay.spawn = spawn;
-  if (hash.x !== undefined && hash.z !== undefined && hash.zoom !== undefined) {
+  if (hash.pin) {
+    activePin = hash.pin;
+    waypoints.setHashPin(hash.pin);
+    cam.snapTo(hash.pin.x, hash.pin.z, hash.zoom ?? 0.5);
+  } else if (hash.x !== undefined && hash.z !== undefined && hash.zoom !== undefined) {
     cam.snapTo(hash.x, hash.z, hash.zoom);
   } else {
     cam.snapTo(spawn.x, spawn.z, -1.35);
-    cam.zoom = -3.3; // entrance: spring zoom-in around spawn
+    cam.zoom = -3.3;
   }
 
   setConn(backend.kind);
@@ -624,8 +831,24 @@ async function init(): Promise<void> {
 
   const [, ws] = await Promise.all([setWorld(world, true), backend.widgets()]);
   widgetHost.setWidgets(ws);
+  syncWaypointBadge();
+
+  // Editor: one-time token in the hash, or a restored session.
+  const editorToken = location.hash.match(/editor=([^;&]+)/);
+  if (editorToken && backend.editor) {
+    history.replaceState(null, '', location.pathname + location.search);
+    void editor.login(decodeURIComponent(editorToken[1])).then(() => writeHash());
+  } else if (backend.editor) {
+    void editor.restore();
+  }
   if (backend.kind === 'mock') {
+    const enterSpan = document.querySelector('.editor-enter span');
+    if (enterSpan) enterSpan.textContent = 'Enter editor (demo)';
     setTimeout(() => toast('Demo mode — procedural terrain, simulated players', 'info'), 900);
+  }
+  if (!backend.editor) {
+    const enter = document.querySelector('.editor-enter') as HTMLElement | null;
+    if (enter) enter.hidden = true;
   }
   raf = requestAnimationFrame(frame);
 }

@@ -1,10 +1,11 @@
 // Dev-only mock backend: procedural worlds, wandering players, marker layers,
 // showcase widgets and simulated SSE traffic. Loaded when ?mock is set or the
 // real API is unreachable.
-import type { Backend } from './api';
+import type { Backend, EditorApi } from './api';
 import type { TileImage } from './renderer';
 import type {
-  Settings, WorldMarkers, Widget, LiveHandlers, Marker, Layer, Player, Pos, RichText, WeatherState, MarkerOp
+  Settings, WorldMarkers, Widget, LiveHandlers, Marker, Layer, Player, Pos, RichText, WeatherState, MarkerOp,
+  EditorLogin, EditorMe, EditorOpsResult, EditorOpError
 } from './types';
 import { mulberry32, hashString } from './util';
 import { isLand, worldSeed, heightAt, moistureAt } from './noise';
@@ -23,7 +24,8 @@ const SETTINGS: Settings = {
     { name: 'world_nether', dimension: 'minecraft:the_nether', spawn: [120, 40, -80], tile_bounds: BOUNDS },
     { name: 'world_the_end', dimension: 'minecraft:the_end', spawn: [0, 60, 0], tile_bounds: BOUNDS }
   ],
-  ui: { title: 'VibeMAP', default_world: 'world' }
+  ui: { title: 'VibeMAP', default_world: 'world' },
+  editor: true
 };
 
 function findLand(rng: () => number, tx: number, tz: number, world: string): Pos {
@@ -230,6 +232,42 @@ function buildOverworld(): WorldMarkers {
       style: { fill: '#3ee6d8', stroke: '#0c1210', stroke_width: 1, z_index: 2, min_zoom: -2.5 }
     });
   }
+
+  // Editor-owned nested layers (demo): a country and a county sharing a border,
+  // so the editor's vertex/edge snapping has something real to bite onto.
+  layers.push(
+    {
+      id: 'regions', label: 'Regions', world: 'world', priority: 26, default_visible: true,
+      owner: 'editor', editable: true, parent: null,
+      categories: [{ id: 'countries', label: 'Countries', icon: 'flag' }]
+    },
+    {
+      id: 'regions-counties', label: 'Counties', world: 'world', priority: 25, default_visible: true,
+      owner: 'editor', editable: true, parent: 'regions',
+      categories: [{ id: 'counties', label: 'Counties', icon: 'shield' }]
+    }
+  );
+  const avalon: Pos[] = [
+    { x: -500, z: -400 }, { x: 300, z: -500 }, { x: 600, z: -100 },
+    { x: 450, z: 400 }, { x: -100, z: 550 }, { x: -550, z: 250 }
+  ];
+  markers.push({
+    id: 'region-avalon', layer: 'regions', category: 'countries', type: 'polygon', points: avalon,
+    label: 'Avalon', tooltip: 'Kingdom of Avalon — edit me',
+    popup: [rt('Avalon', { bold: true, color: '#6fd44f' }), rt('', { newline: true }), rt('A realm drawn in the editor. Drag its vertices, or snap a county to its border.')],
+    style: { fill: '#6fd44f', fill_opacity: 0.1, stroke: '#6fd44f', stroke_width: 2.5, stroke_opacity: 0.9, z_index: 9 }
+  });
+  markers.push({
+    id: 'county-westmarch', layer: 'regions-counties', category: 'counties', type: 'polygon',
+    points: [{ x: -500, z: -400 }, { x: -100, z: -200 }, { x: -50, z: 200 }, { x: -100, z: 550 }, { x: -550, z: 250 }],
+    label: 'Westmarch', tooltip: 'County of Westmarch — shares Avalon’s border',
+    style: { fill: '#3ee6d8', fill_opacity: 0.12, stroke: '#3ee6d8', stroke_width: 2, stroke_opacity: 0.9, z_index: 10 }
+  });
+  markers.push({
+    id: 'note-trailhead', layer: 'regions', type: 'point', pos: { x: 120, z: -160 }, icon: 'tent',
+    label: 'Trailhead', tooltip: 'Editor point marker — change my icon',
+    style: { fill: '#ffb224', stroke: '#0c1210', stroke_width: 2, z_index: 40 }
+  });
   return { layers, markers };
 }
 
@@ -466,9 +504,153 @@ export function createMockBackend(): Backend {
     }
   }
 
+  // --- editor (mock implementation of the docs/EDITOR.md contract) ---------
+  const sessions = new Map<string, { player: string; expires: number }>();
+  let editorRev = 1_000_000;
+
+  function findLayer(id: string): { layer: Layer; world: string } | null {
+    for (const world in worldData) {
+      const layer = worldData[world].layers.find(l => l.id === id);
+      if (layer) return { layer, world };
+    }
+    return null;
+  }
+  const isEditor = (l: Layer | undefined): boolean => !!l && l.owner === 'editor';
+
+  function descendantIds(world: string, root: string): string[] {
+    const out = [root];
+    const queue = [root];
+    while (queue.length) {
+      const cur = queue.shift()!;
+      for (const l of worldData[world].layers) {
+        if (l.parent === cur && !out.includes(l.id)) { out.push(l.id); queue.push(l.id); }
+      }
+    }
+    return out;
+  }
+
+  function shapeOk(m: Marker): string | null {
+    const fin = (p?: Pos) => !!p && Number.isFinite(p.x) && Number.isFinite(p.z);
+    if (m.type === 'point') return fin(m.pos) ? null : 'point needs a finite position';
+    if (m.type === 'circle') return fin(m.center) && (m.radius ?? 0) > 0 ? null : 'circle needs a centre and radius > 0';
+    if (m.type === 'rect') return fin(m.min) && fin(m.max) ? null : 'rect needs two corners';
+    if (m.type === 'polygon') {
+      if (!m.points || m.points.length < 3) return 'polygon needs at least 3 points';
+      if (!m.points.every(fin)) return 'polygon has a non-finite point';
+      if (m.holes) for (const h of m.holes) if (h.length < 3 || !h.every(fin)) return 'polygon hole needs 3 finite points';
+      return null;
+    }
+    if (m.type === 'polyline') return m.points && m.points.length >= 2 && m.points.every(fin) ? null : 'polyline needs 2 finite points';
+    return 'unknown shape';
+  }
+
+  function applyEditorOps(ops: MarkerOp[]): EditorOpsResult {
+    const errors: EditorOpError[] = [];
+    const groups = new Map<string, MarkerOp[]>();
+    const push = (world: string, op: MarkerOp) => {
+      let g = groups.get(world); if (!g) { g = []; groups.set(world, g); } g.push(op);
+    };
+    ops.forEach((op, index) => {
+      const fail = (message: string) => errors.push({ index, message });
+      switch (op.op) {
+        case 'upsert_layer': {
+          const layer: Layer = { ...op.layer, owner: 'editor', editable: true };
+          const wm = worldData[layer.world];
+          if (!wm) { fail('unknown world'); return; }
+          const existing = wm.layers.find(l => l.id === layer.id);
+          if (existing && existing.owner !== 'editor') { fail(`layer "${layer.id}" is read-only`); return; }
+          if (layer.parent) {
+            const p = wm.layers.find(l => l.id === layer.parent);
+            if (!p) { fail('parent layer does not exist in this world'); return; }
+            let cur: string | null | undefined = layer.parent;
+            while (cur) {
+              if (cur === layer.id) { fail('layer parent cycle'); return; }
+              cur = wm.layers.find(l => l.id === cur)?.parent;
+            }
+          }
+          if (existing) Object.assign(existing, layer); else wm.layers.push(layer);
+          push(layer.world, { op: 'upsert_layer', layer });
+          break;
+        }
+        case 'remove_layer': {
+          const found = findLayer(op.id);
+          if (!found) return; // no-op
+          if (!isEditor(found.layer)) { fail(`layer "${op.id}" is read-only`); return; }
+          const ids = descendantIds(found.world, op.id);
+          for (const id of ids) {
+            const l = worldData[found.world].layers.find(x => x.id === id);
+            if (!isEditor(l)) { fail('cannot remove: a child layer is read-only'); return; }
+          }
+          for (const id of ids) {
+            worldData[found.world].layers = worldData[found.world].layers.filter(l => l.id !== id);
+            worldData[found.world].markers = worldData[found.world].markers.filter(m => m.layer !== id);
+            push(found.world, { op: 'remove_layer', id });
+          }
+          break;
+        }
+        case 'upsert_marker': {
+          const found = findLayer(op.marker.layer);
+          if (!found) { fail('unknown layer'); return; }
+          if (!isEditor(found.layer)) { fail(`layer "${op.marker.layer}" is read-only`); return; }
+          const bad = shapeOk(op.marker); if (bad) { fail(bad); return; }
+          const ms = worldData[found.world].markers;
+          const i = ms.findIndex(m => m.id === op.marker.id && m.layer === op.marker.layer);
+          if (i >= 0) ms[i] = op.marker; else ms.push(op.marker);
+          push(found.world, op);
+          break;
+        }
+        case 'remove_marker': {
+          const found = findLayer(op.layer);
+          if (!found) { fail('unknown layer'); return; }
+          if (!isEditor(found.layer)) { fail(`layer "${op.layer}" is read-only`); return; }
+          worldData[found.world].markers = worldData[found.world].markers.filter(m => !(m.id === op.id && m.layer === op.layer));
+          push(found.world, op);
+          break;
+        }
+        case 'set_markers': {
+          const found = findLayer(op.layer);
+          if (!found) { fail('unknown layer'); return; }
+          if (!isEditor(found.layer)) { fail(`layer "${op.layer}" is read-only`); return; }
+          for (const m of op.markers) { const bad = shapeOk(m); if (bad) { fail(bad); return; } }
+          worldData[found.world].markers = worldData[found.world].markers.filter(m => m.layer !== op.layer).concat(op.markers);
+          push(found.world, op);
+          break;
+        }
+        default:
+          fail('widgets and remove_owner are not allowed in the editor');
+      }
+    });
+    if (groups.size) {
+      editorRev++;
+      for (const [world, gops] of groups) handlers.markers?.({ rev: editorRev, world, ops: gops });
+    }
+    return { rev: editorRev, errors };
+  }
+
+  const editorApi: EditorApi = {
+    login(token: string): Promise<EditorLogin> {
+      if (!token) return Promise.reject(new Error('missing token'));
+      const session = 'mock-' + Math.random().toString(36).slice(2);
+      const expires = Math.floor(Date.now() / 1000) + 24 * 3600;
+      sessions.set(session, { player: 'DemoAdmin', expires });
+      return Promise.resolve({ session, player: 'DemoAdmin', expires_at: expires });
+    },
+    me(session: string): Promise<EditorMe> {
+      const s = sessions.get(session);
+      if (!s) return Promise.reject(new Error('401'));
+      return Promise.resolve({ player: s.player, expires_at: s.expires });
+    },
+    logout(session: string): Promise<void> { sessions.delete(session); return Promise.resolve(); },
+    ops(session: string, ops: MarkerOp[]): Promise<EditorOpsResult> {
+      if (!sessions.has(session)) return Promise.reject(new Error('401'));
+      return Promise.resolve(applyEditorOps(ops));
+    }
+  };
+
   return {
     kind: 'mock',
     settings: SETTINGS,
+    editor: editorApi,
     markers: world => Promise.resolve(worldData[world] ?? { layers: [], markers: [] }),
     widgets: () => Promise.resolve(widgets.map(w => ({ ...w }))),
     subscribe(h) {

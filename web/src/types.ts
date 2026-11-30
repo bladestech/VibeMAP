@@ -30,6 +30,10 @@ export interface Layer {
   default_visible?: boolean;
   categories?: Category[];
   owner?: string | null;
+  /** Nested layers: parent layer id in the same world (editor contract). */
+  parent?: string | null;
+  /** Editor-created layers are editable; plugin layers are read-only in the editor. */
+  editable?: boolean;
 }
 
 export type Shape =
@@ -122,6 +126,8 @@ export interface Settings {
   format: string;
   worlds: WorldInfo[];
   ui?: Record<string, unknown>;
+  /** True when the editor API is available on this server. */
+  editor?: boolean;
 }
 
 export interface Player {
@@ -146,3 +152,23 @@ export interface LiveHandlers {
 }
 
 export type ConnectionStatus = 'connecting' | 'live' | 'static' | 'mock' | 'offline';
+
+// ---------- editor (docs/EDITOR.md contract) ----------
+export interface EditorLogin { session: string; player: string; expires_at: number }
+export interface EditorMe { player: string; expires_at: number }
+export interface EditorOpError { index: number; message: string }
+export interface EditorOpsResult { rev: number; errors: EditorOpError[] }
+
+// ---------- personal waypoints (localStorage) ----------
+export interface Waypoint {
+  id: string;
+  name: string;
+  color: string;
+  icon: string;
+  world: string;
+  x: number;
+  z: number;
+}
+
+/** A pin carried in the URL hash: `#world;x;z;zoom;pin=x,z,Name`. */
+export interface HashPin { x: number; z: number; name: string }

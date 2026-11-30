@@ -1,0 +1,613 @@
+import type { EditorController, Tool } from './editor';
+import type { Layer, Marker, RichText, Style } from './types';
+import { el, safeLink, parseColor } from './util';
+import { iconSvg, MARKER_ICONS, hasIcon } from './icons';
+import { renderRichText, toast, closeAnimated } from './ui';
+import { shapeArea, shapePerimeter, formatArea, formatLength } from './geometry';
+
+const TOOLS: { tool: Tool; icon: string; label: string; key: string }[] = [
+  { tool: 'select', icon: 'move', label: 'Select & edit', key: 'V' },
+  { tool: 'polygon', icon: 'polygon', label: 'Draw area', key: 'P' },
+  { tool: 'hole', icon: 'hole', label: 'Cut hole', key: 'H' },
+  { tool: 'polyline', icon: 'line', label: 'Draw line', key: 'L' },
+  { tool: 'circle', icon: 'circle', label: 'Draw circle', key: 'C' },
+  { tool: 'rect', icon: 'rect', label: 'Draw rectangle', key: 'R' },
+  { tool: 'point', icon: 'pin', label: 'Place marker', key: 'M' }
+];
+
+const SWATCHES = ['#6fd44f', '#4fd6e0', '#f5a623', '#e5484d', '#c678dd', '#5c9dff', '#ffffff', '#9aa79d'];
+
+/** All editor chrome: toolbar, login, layer manager, property sheet, dialogs. */
+export class EditorUI {
+  private editor: EditorController;
+  private app: HTMLElement;
+  private layers: () => Layer[];
+  private world: () => string;
+  private toolbar: HTMLElement | null = null;
+  private sheet: HTMLElement | null = null;
+  private sheetId: string | null = null;
+  private enterBtn: HTMLElement | null = null;
+  private modal: HTMLElement | null = null;
+
+  constructor(editor: EditorController, app: HTMLElement, layers: () => Layer[], world: () => string) {
+    this.editor = editor;
+    this.app = app;
+    this.layers = layers;
+    this.world = world;
+  }
+
+  /** Floating "Enter editor" affordance shown when signed out (mock/demo). */
+  mountEnterButton(onClick: () => void): void {
+    const b = el('button', 'btn editor-enter glass');
+    b.innerHTML = iconSvg('edit', 16);
+    b.appendChild(el('span')).textContent = 'Enter editor';
+    b.setAttribute('aria-label', 'Enter the map editor');
+    b.addEventListener('click', onClick);
+    this.app.appendChild(b);
+    this.enterBtn = b;
+  }
+
+  sync(): void {
+    const active = this.editor.active;
+    if (this.enterBtn) this.enterBtn.hidden = active;
+    if (active && !this.toolbar) this.buildToolbar();
+    if (!active && this.toolbar) { this.toolbar.remove(); this.toolbar = null; }
+    if (!active && this.sheet) { this.sheet.remove(); this.sheet = null; this.sheetId = null; }
+    if (this.toolbar) this.syncToolbar();
+    const sel = this.editor.selected;
+    if (active && sel && this.editor.tool === 'select') {
+      if (!this.sheet || this.sheetId !== sel.id) this.buildSheet(sel);
+    } else if (this.sheet) {
+      closeAnimated(this.sheet, 'closing', 180);
+      this.sheet = null; this.sheetId = null;
+    }
+  }
+
+  // ---------- toolbar ----------
+  private buildToolbar(): void {
+    const bar = el('div', 'editor-toolbar glass');
+    bar.setAttribute('role', 'toolbar');
+    bar.setAttribute('aria-label', 'Map editor tools');
+    const group = el('div', 'et-group');
+    for (const t of TOOLS) {
+      const b = el('button', 'btn et-tool');
+      b.dataset.tool = t.tool;
+      b.innerHTML = iconSvg(t.icon, 17);
+      b.title = `${t.label} (${t.key})`;
+      b.setAttribute('aria-label', t.label);
+      b.setAttribute('aria-pressed', 'false');
+      b.addEventListener('click', () => this.editor.setTool(t.tool));
+      group.appendChild(b);
+    }
+    bar.appendChild(group);
+    bar.appendChild(el('div', 'et-sep'));
+
+    const snap = el('button', 'btn et-snap');
+    snap.innerHTML = iconSvg('target', 16);
+    snap.title = 'Toggle snapping (hold Alt to bypass)';
+    snap.setAttribute('aria-label', 'Toggle snapping');
+    snap.addEventListener('click', () => this.editor.toggleSnap());
+    bar.appendChild(snap);
+
+    const undo = el('button', 'btn et-undo');
+    undo.innerHTML = iconSvg('undo', 16);
+    undo.title = 'Undo (Ctrl+Z)';
+    undo.setAttribute('aria-label', 'Undo');
+    undo.addEventListener('click', () => this.editor.undo());
+    const redo = el('button', 'btn et-redo');
+    redo.innerHTML = iconSvg('redo', 16);
+    redo.title = 'Redo (Ctrl+Shift+Z)';
+    redo.setAttribute('aria-label', 'Redo');
+    redo.addEventListener('click', () => this.editor.redo());
+    bar.appendChild(undo); bar.appendChild(redo);
+    bar.appendChild(el('div', 'et-sep'));
+
+    const layerWrap = el('div', 'et-layer');
+    layerWrap.appendChild(el('span', 'et-layer-label')).textContent = 'Layer';
+    const select = el('select', 'et-layer-select');
+    select.setAttribute('aria-label', 'Active editor layer');
+    select.addEventListener('change', () => this.editor.setActiveLayer(select.value || null));
+    layerWrap.appendChild(select);
+    const manage = el('button', 'btn et-manage');
+    manage.innerHTML = iconSvg('layers', 15);
+    manage.title = 'Manage layers';
+    manage.setAttribute('aria-label', 'Manage layers');
+    manage.addEventListener('click', () => this.openLayerManager());
+    layerWrap.appendChild(manage);
+    bar.appendChild(layerWrap);
+    bar.appendChild(el('div', 'et-sep'));
+
+    const who = el('div', 'et-who');
+    who.innerHTML = iconSvg('edit', 14);
+    const name = el('span', 'et-who-name');
+    who.appendChild(name);
+    bar.appendChild(who);
+    const leave = el('button', 'btn et-leave');
+    leave.innerHTML = iconSvg('logout', 15);
+    leave.appendChild(el('span')).textContent = 'Leave';
+    leave.addEventListener('click', () => void this.editor.logout());
+    bar.appendChild(leave);
+
+    this.app.appendChild(bar);
+    this.toolbar = bar;
+    this.syncToolbar();
+  }
+
+  private syncToolbar(): void {
+    const bar = this.toolbar!;
+    bar.querySelectorAll('.et-tool').forEach(b => {
+      const on = (b as HTMLElement).dataset.tool === this.editor.tool;
+      b.setAttribute('aria-pressed', String(on));
+      b.classList.toggle('on', on);
+    });
+    const snap = bar.querySelector('.et-snap') as HTMLElement;
+    snap.classList.toggle('on', this.editor.snapEnabled);
+    snap.setAttribute('aria-pressed', String(this.editor.snapEnabled));
+    (bar.querySelector('.et-undo') as HTMLButtonElement).disabled = !this.editor.canUndo;
+    (bar.querySelector('.et-redo') as HTMLButtonElement).disabled = !this.editor.canRedo;
+    (bar.querySelector('.et-who-name') as HTMLElement).textContent = this.editor.session?.player ?? '';
+    const select = bar.querySelector('.et-layer-select') as HTMLSelectElement;
+    const editable = this.layers().filter(l => l.owner === 'editor' && l.world === this.world());
+    const sig = editable.map(l => l.id + l.label).join('|') + '#' + this.editor.activeLayerId;
+    if (select.dataset.sig !== sig) {
+      select.dataset.sig = sig;
+      select.textContent = '';
+      if (!editable.length) {
+        const o = el('option'); o.value = ''; o.textContent = 'No editor layers — create one';
+        select.appendChild(o);
+      }
+      for (const l of editable) {
+        const o = el('option'); o.value = l.id; o.textContent = l.label;
+        if (l.id === this.editor.activeLayerId) o.selected = true;
+        select.appendChild(o);
+      }
+    }
+  }
+
+  // ---------- login ----------
+  openLogin(): void {
+    const api = this.editor;
+    const body = el('div', 'modal-body');
+    body.appendChild(el('p', 'modal-text')).textContent =
+      'Paste the one-time editor token from the server console (or /vibemap editor token). In demo mode any token works.';
+    const input = el('input', 'field-input', { type: 'password', placeholder: 'Editor token', 'aria-label': 'Editor token', autocomplete: 'off' });
+    body.appendChild(input);
+    const err = el('div', 'modal-err');
+    body.appendChild(err);
+    const submit = async () => {
+      const ok = await api.login(input.value);
+      if (ok) this.closeModal();
+      else err.textContent = 'Could not sign in with that token.';
+    };
+    input.addEventListener('keydown', e => { if (e.key === 'Enter') void submit(); });
+    this.showModal('Enter the editor', 'login', body, [
+      { label: 'Cancel', kind: 'ghost', onClick: () => this.closeModal() },
+      { label: 'Sign in', kind: 'primary', onClick: () => void submit() }
+    ]);
+    setTimeout(() => input.focus(), 60);
+  }
+
+  // ---------- layer manager ----------
+  openLayerManager(): void {
+    const body = el('div', 'modal-body layer-manager');
+    const list = el('div', 'lm-list');
+    const rebuild = () => {
+      list.textContent = '';
+      const editable = this.layers().filter(l => l.owner === 'editor' && l.world === this.world());
+      if (!editable.length) list.appendChild(el('div', 'tree-empty')).textContent = 'No editor layers yet.';
+      const byId = new Map(editable.map(l => [l.id, l]));
+      const depth = (l: Layer): number => { let d = 0, p = l.parent; while (p && byId.has(p)) { d++; p = byId.get(p)!.parent; } return d; };
+      const sorted = [...editable].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
+      for (const l of sorted) {
+        const row = el('div', 'lm-row');
+        row.style.paddingLeft = `${8 + depth(l) * 16}px`;
+        const name = el('input', 'lm-name', { value: l.label, 'aria-label': `Rename ${l.label}` });
+        name.addEventListener('change', () => { if (name.value.trim()) this.editor.renameLayer(l.id, name.value.trim()); });
+        row.appendChild(name);
+        const up = el('button', 'btn lm-btn'); up.innerHTML = iconSvg('chevron', 13, 'flip'); up.title = 'Raise priority';
+        up.addEventListener('click', () => this.editor.setLayerPriority(l.id, (l.priority ?? 0) + 1));
+        const down = el('button', 'btn lm-btn'); down.innerHTML = iconSvg('chevron', 13); down.title = 'Lower priority';
+        down.addEventListener('click', () => this.editor.setLayerPriority(l.id, (l.priority ?? 0) - 1));
+        row.appendChild(up); row.appendChild(down);
+        const parent = el('select', 'lm-parent');
+        parent.setAttribute('aria-label', `Parent of ${l.label}`);
+        const none = el('option'); none.value = ''; none.textContent = 'No parent'; parent.appendChild(none);
+        for (const o of editable) {
+          if (o.id === l.id) continue;
+          const op = el('option'); op.value = o.id; op.textContent = o.label;
+          if (o.id === l.parent) op.selected = true;
+          parent.appendChild(op);
+        }
+        parent.addEventListener('change', () => this.editor.reparentLayer(l.id, parent.value || null));
+        row.appendChild(parent);
+        const del = el('button', 'btn lm-btn danger'); del.innerHTML = iconSvg('trash', 14); del.title = 'Delete layer';
+        del.addEventListener('click', () => this.confirmDeleteLayer(l));
+        row.appendChild(del);
+        list.appendChild(row);
+      }
+    };
+    rebuild();
+    body.appendChild(list);
+
+    const create = el('div', 'lm-create');
+    const nameInput = el('input', 'field-input', { placeholder: 'New layer name', 'aria-label': 'New layer name' });
+    const parentSel = el('select', 'field-input');
+    const none = el('option'); none.value = ''; none.textContent = 'Top level'; parentSel.appendChild(none);
+    for (const l of this.layers().filter(l => l.world === this.world())) {
+      const o = el('option'); o.value = l.id; o.textContent = `${l.label}${l.owner === 'editor' ? '' : ' (read-only)'}`;
+      parentSel.appendChild(o);
+    }
+    const addBtn = el('button', 'btn primary');
+    addBtn.innerHTML = iconSvg('plus', 15);
+    addBtn.appendChild(el('span')).textContent = 'Create';
+    addBtn.addEventListener('click', () => {
+      const label = nameInput.value.trim();
+      if (!label) { toast('Name the layer first', 'info'); return; }
+      this.editor.createLayer(label, parentSel.value || null, '#6fd44f');
+      nameInput.value = '';
+      rebuild();
+      this.syncToolbar();
+    });
+    create.appendChild(nameInput); create.appendChild(parentSel); create.appendChild(addBtn);
+    body.appendChild(create);
+
+    this.showModal('Manage layers', 'layers', body, [
+      { label: 'Done', kind: 'primary', onClick: () => { this.closeModal(); this.sync(); } }
+    ], rebuild);
+  }
+
+  private confirmDeleteLayer(l: Layer): void {
+    const ids = this.descendantIds(l.id);
+    const markerCount = 0;
+    const body = el('div', 'modal-body');
+    body.appendChild(el('p', 'modal-text')).textContent =
+      `Delete “${l.label}”${ids.length > 1 ? ` and ${ids.length - 1} child layer(s)` : ''}? Markers in these layers are removed too. You can undo this.`;
+    this.showModal('Delete layer', 'trash', body, [
+      { label: 'Cancel', kind: 'ghost', onClick: () => this.closeModal() },
+      { label: 'Delete', kind: 'danger', onClick: () => { this.editor.deleteLayer(l.id); this.closeModal(); this.openLayerManager(); } }
+    ]);
+    void markerCount;
+  }
+
+  private descendantIds(root: string): string[] {
+    const layers = this.layers();
+    const out = [root]; const queue = [root];
+    while (queue.length) {
+      const cur = queue.shift()!;
+      for (const l of layers) if (l.parent === cur && !out.includes(l.id)) { out.push(l.id); queue.push(l.id); }
+    }
+    return out;
+  }
+
+  // ---------- property sheet ----------
+  private buildSheet(m: Marker): void {
+    if (this.sheet) this.sheet.remove();
+    const sheet = el('aside', 'editor-sheet glass');
+    sheet.setAttribute('aria-label', 'Marker properties');
+    this.sheetId = m.id;
+
+    const head = el('div', 'sheet-head');
+    const title = el('div', 'sheet-title');
+    title.innerHTML = iconSvg(m.type === 'point' ? (m.icon && hasIcon(m.icon) ? m.icon : 'pin') : m.type === 'circle' ? 'circle' : m.type === 'rect' ? 'rect' : m.type === 'polyline' ? 'line' : 'polygon', 16);
+    title.appendChild(el('span')).textContent = m.label || 'Untitled';
+    head.appendChild(title);
+    const close = el('button', 'btn panel-close');
+    close.innerHTML = iconSvg('x', 15);
+    close.setAttribute('aria-label', 'Close properties');
+    close.addEventListener('click', () => this.editor.select(null));
+    head.appendChild(close);
+    sheet.appendChild(head);
+
+    const body = el('div', 'sheet-body');
+
+    // metrics
+    const area = shapeArea(m), peri = shapePerimeter(m);
+    if (area > 0 || peri > 0) {
+      const metrics = el('div', 'sheet-metrics');
+      if (area > 0) metrics.appendChild(el('span')).textContent = formatArea(area);
+      if (peri > 0) metrics.appendChild(el('span')).textContent = formatLength(peri);
+      body.appendChild(metrics);
+    }
+
+    // label + tooltip
+    body.appendChild(this.field('Label', (() => {
+      const i = el('input', 'field-input', { value: m.label ?? '', placeholder: 'Name this place' });
+      i.addEventListener('change', () => this.editor.updateSelected({ label: i.value || null }));
+      return i;
+    })()));
+    body.appendChild(this.field('Tooltip', (() => {
+      const i = el('input', 'field-input', { value: m.tooltip ?? '', placeholder: 'Shown on hover' });
+      i.addEventListener('change', () => this.editor.updateSelected({ tooltip: i.value || null }));
+      return i;
+    })()));
+
+    // point icon picker
+    if (m.type === 'point') {
+      const wrap = el('div', 'sheet-field');
+      wrap.appendChild(el('label', 'field-label')).textContent = 'Icon';
+      const grid = el('div', 'icon-grid');
+      const current = m.icon && hasIcon(m.icon) ? m.icon : 'pin';
+      for (const name of MARKER_ICONS) {
+        const b = el('button', 'icon-cell' + (name === current ? ' on' : ''));
+        b.innerHTML = iconSvg(name, 18);
+        b.title = name;
+        b.setAttribute('aria-label', `Icon ${name}`);
+        b.setAttribute('aria-pressed', String(name === current));
+        b.addEventListener('click', () => {
+          this.editor.updateSelected({ icon: name });
+          grid.querySelectorAll('.icon-cell').forEach(c => { c.classList.remove('on'); c.setAttribute('aria-pressed', 'false'); });
+          b.classList.add('on'); b.setAttribute('aria-pressed', 'true');
+        });
+        grid.appendChild(b);
+      }
+      wrap.appendChild(grid);
+      body.appendChild(wrap);
+    }
+
+    // popup rich text
+    body.appendChild(this.richEditor(m));
+
+    // style
+    body.appendChild(this.styleEditor(m));
+
+    // category + zoom
+    const layer = this.layers().find(l => l.id === m.layer);
+    const cats = this.flattenCategories(layer);
+    if (cats.length) {
+      body.appendChild(this.field('Category', (() => {
+        const s = el('select', 'field-input');
+        const none = el('option'); none.value = ''; none.textContent = 'None'; s.appendChild(none);
+        for (const c of cats) {
+          const o = el('option'); o.value = c.path; o.textContent = c.label;
+          if (c.path === (m.category ?? '')) o.selected = true;
+          s.appendChild(o);
+        }
+        s.addEventListener('change', () => this.editor.updateSelected({ category: s.value || null }));
+        return s;
+      })()));
+    }
+    const zoomRow = el('div', 'sheet-row');
+    zoomRow.appendChild(this.field('Min zoom', (() => {
+      const i = el('input', 'field-input', { type: 'number', step: '0.5', value: m.style?.min_zoom != null ? String(m.style.min_zoom) : '' });
+      i.addEventListener('change', () => this.patchStyle({ min_zoom: i.value === '' ? null : Number(i.value) }));
+      return i;
+    })()));
+    zoomRow.appendChild(this.field('Max zoom', (() => {
+      const i = el('input', 'field-input', { type: 'number', step: '0.5', value: m.style?.max_zoom != null ? String(m.style.max_zoom) : '' });
+      i.addEventListener('change', () => this.patchStyle({ max_zoom: i.value === '' ? null : Number(i.value) }));
+      return i;
+    })()));
+    body.appendChild(zoomRow);
+
+    sheet.appendChild(body);
+
+    const foot = el('div', 'sheet-foot');
+    const del = el('button', 'btn danger sheet-delete');
+    del.innerHTML = iconSvg('trash', 15);
+    del.appendChild(el('span')).textContent = 'Delete shape';
+    del.addEventListener('click', () => this.editor.deleteSelected());
+    foot.appendChild(del);
+    sheet.appendChild(foot);
+
+    this.app.appendChild(sheet);
+    this.sheet = sheet;
+  }
+
+  private patchStyle(patch: Partial<Style>): void {
+    const m = this.editor.selected;
+    if (!m) return;
+    this.editor.updateSelected({ style: { ...(m.style ?? {}), ...patch } });
+  }
+
+  private field(label: string, control: HTMLElement): HTMLElement {
+    const wrap = el('div', 'sheet-field');
+    const l = el('label', 'field-label');
+    l.textContent = label;
+    wrap.appendChild(l);
+    wrap.appendChild(control);
+    return wrap;
+  }
+
+  private flattenCategories(layer: Layer | undefined): { path: string; label: string }[] {
+    const out: { path: string; label: string }[] = [];
+    const walk = (cats: { id: string; label: string; children?: unknown[] }[], path: string, depth: number) => {
+      for (const c of cats) {
+        const p = path ? `${path}/${c.id}` : c.id;
+        out.push({ path: p, label: `${'— '.repeat(depth)}${c.label}` });
+        walk((c.children ?? []) as { id: string; label: string; children?: unknown[] }[], p, depth + 1);
+      }
+    };
+    walk((layer?.categories ?? []) as { id: string; label: string; children?: unknown[] }[], '', 0);
+    return out;
+  }
+
+  private styleEditor(m: Marker): HTMLElement {
+    const wrap = el('div', 'sheet-field');
+    wrap.appendChild(el('label', 'field-label')).textContent = 'Style';
+    const s = m.style ?? {};
+    const isLine = m.type === 'polyline';
+
+    const strokeRow = el('div', 'style-row');
+    strokeRow.appendChild(el('span', 'style-name')).textContent = 'Stroke';
+    const strokeColor = el('input', 'color-input', { type: 'color', value: this.hex6(s.stroke ?? '#6fd44f') });
+    strokeColor.setAttribute('aria-label', 'Stroke colour');
+    strokeColor.addEventListener('change', () => this.patchStyle({ stroke: strokeColor.value }));
+    strokeRow.appendChild(strokeColor);
+    const strokeW = el('input', 'range-input', { type: 'range', min: '1', max: '8', step: '1', value: String(s.stroke_width ?? 2) });
+    strokeW.setAttribute('aria-label', 'Stroke width');
+    strokeW.addEventListener('change', () => this.patchStyle({ stroke_width: Number(strokeW.value) }));
+    strokeRow.appendChild(strokeW);
+    const strokeO = el('input', 'range-input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(s.stroke_opacity ?? 1) });
+    strokeO.setAttribute('aria-label', 'Stroke opacity');
+    strokeO.addEventListener('change', () => this.patchStyle({ stroke_opacity: Number(strokeO.value) }));
+    strokeRow.appendChild(strokeO);
+    wrap.appendChild(strokeRow);
+
+    if (!isLine) {
+      const fillRow = el('div', 'style-row');
+      fillRow.appendChild(el('span', 'style-name')).textContent = 'Fill';
+      const fillColor = el('input', 'color-input', { type: 'color', value: this.hex6(s.fill ?? '#6fd44f') });
+      fillColor.setAttribute('aria-label', 'Fill colour');
+      fillColor.addEventListener('change', () => this.patchStyle({ fill: fillColor.value }));
+      fillRow.appendChild(fillColor);
+      const fillO = el('input', 'range-input', { type: 'range', min: '0', max: '1', step: '0.05', value: String(s.fill_opacity ?? 0.18) });
+      fillO.setAttribute('aria-label', 'Fill opacity');
+      fillO.addEventListener('change', () => this.patchStyle({ fill_opacity: Number(fillO.value) }));
+      fillRow.appendChild(fillO);
+      const swatches = el('div', 'swatches');
+      for (const c of SWATCHES) {
+        const b = el('button', 'swatch');
+        b.style.background = c;
+        b.title = c;
+        b.setAttribute('aria-label', `Use colour ${c}`);
+        b.addEventListener('click', () => {
+          this.patchStyle({ stroke: c, fill: c });
+          strokeColor.value = c; fillColor.value = c;
+        });
+        swatches.appendChild(b);
+      }
+      fillRow.appendChild(swatches);
+      wrap.appendChild(fillRow);
+    }
+    return wrap;
+  }
+
+  private hex6(c: string): string {
+    const p = parseColor(c);
+    if (!p) return '#6fd44f';
+    const h = (n: number) => Math.round(n).toString(16).padStart(2, '0');
+    return `#${h(p[0])}${h(p[1])}${h(p[2])}`;
+  }
+
+  // ---------- safe span-based RichText editor ----------
+  private richEditor(m: Marker): HTMLElement {
+    const wrap = el('div', 'sheet-field');
+    wrap.appendChild(el('label', 'field-label')).textContent = 'Popup content';
+    let spans: RichText = (m.popup ?? []).map(s => ({ ...s }));
+    const list = el('div', 'rt-list');
+    const preview = el('div', 'rt-preview');
+
+    const renderPreview = () => {
+      preview.textContent = '';
+      if (spans.length) preview.appendChild(renderRichText(spans));
+      else preview.appendChild(el('span', 'rt-empty')).textContent = 'Empty popup';
+    };
+    const commit = () => {
+      const cleaned = spans.filter(s => s.newline || s.text.length > 0);
+      this.editor.updateSelected({ popup: cleaned.length ? cleaned : null });
+      renderPreview();
+    };
+
+    const rebuild = () => {
+      list.textContent = '';
+      spans.forEach((span, idx) => {
+        const row = el('div', 'rt-row');
+        if (span.newline) {
+          row.appendChild(el('span', 'rt-nl')).textContent = '↵ newline';
+        } else {
+          const text = el('input', 'rt-text', { value: span.text, placeholder: 'Text' });
+          text.addEventListener('input', () => { span.text = text.value; renderPreview(); });
+          text.addEventListener('change', commit);
+          row.appendChild(text);
+          const bold = el('button', 'btn rt-toggle' + (span.bold ? ' on' : ''));
+          bold.innerHTML = iconSvg('bold', 13); bold.title = 'Bold';
+          bold.addEventListener('click', () => { span.bold = !span.bold; bold.classList.toggle('on', !!span.bold); commit(); });
+          const italic = el('button', 'btn rt-toggle' + (span.italic ? ' on' : ''));
+          italic.innerHTML = iconSvg('italic', 13); italic.title = 'Italic';
+          italic.addEventListener('click', () => { span.italic = !span.italic; italic.classList.toggle('on', !!span.italic); commit(); });
+          const color = el('input', 'color-input rt-color', { type: 'color', value: this.hex6(span.color ?? '#eafff0') });
+          color.title = 'Text colour';
+          color.addEventListener('change', () => { span.color = color.value; commit(); });
+          const link = el('button', 'btn rt-toggle' + (span.link ? ' on' : ''));
+          link.innerHTML = iconSvg('link', 13); link.title = 'Link (http/https)';
+          link.addEventListener('click', () => {
+            const url = window.prompt('Link URL (http or https):', span.link ?? 'https://');
+            if (url === null) return;
+            const safe = safeLink(url);
+            if (url && !safe) { toast('Only http(s) links are allowed', 'x'); return; }
+            span.link = safe;
+            link.classList.toggle('on', !!safe);
+            commit();
+          });
+          row.appendChild(bold); row.appendChild(italic); row.appendChild(color); row.appendChild(link);
+        }
+        const rm = el('button', 'btn rt-rm');
+        rm.innerHTML = iconSvg('x', 12); rm.title = 'Remove span';
+        rm.addEventListener('click', () => { spans.splice(idx, 1); rebuild(); commit(); });
+        row.appendChild(rm);
+        list.appendChild(row);
+      });
+      renderPreview();
+    };
+
+    const add = el('div', 'rt-add');
+    const addText = el('button', 'btn rt-addbtn');
+    addText.innerHTML = iconSvg('plus', 13); addText.appendChild(el('span')).textContent = 'Text';
+    addText.addEventListener('click', () => { spans.push({ text: '' }); rebuild(); });
+    const addNl = el('button', 'btn rt-addbtn');
+    addNl.innerHTML = iconSvg('minus', 13); addNl.appendChild(el('span')).textContent = 'Newline';
+    addNl.addEventListener('click', () => { spans.push({ text: '', newline: true }); rebuild(); commit(); });
+    add.appendChild(addText); add.appendChild(addNl);
+
+    wrap.appendChild(list);
+    wrap.appendChild(add);
+    wrap.appendChild(preview);
+    rebuild();
+    return wrap;
+  }
+
+  // ---------- generic modal ----------
+  private showModal(
+    title: string, icon: string, body: HTMLElement,
+    actions: { label: string; kind: 'primary' | 'ghost' | 'danger'; onClick: () => void }[],
+    onSync?: () => void
+  ): void {
+    this.closeModal();
+    const scrim = el('div', 'modal-scrim');
+    const card = el('div', 'modal glass');
+    card.setAttribute('role', 'dialog');
+    card.setAttribute('aria-modal', 'true');
+    card.setAttribute('aria-label', title);
+    const head = el('div', 'modal-head');
+    const t = el('div', 'modal-title');
+    t.innerHTML = iconSvg(icon, 17);
+    t.appendChild(el('span')).textContent = title;
+    head.appendChild(t);
+    const close = el('button', 'btn panel-close');
+    close.innerHTML = iconSvg('x', 15);
+    close.addEventListener('click', () => this.closeModal());
+    head.appendChild(close);
+    card.appendChild(head);
+    card.appendChild(body);
+    const foot = el('div', 'modal-foot');
+    for (const a of actions) {
+      const b = el('button', `btn ${a.kind === 'primary' ? 'primary' : a.kind === 'danger' ? 'danger' : 'ghost'}`);
+      b.textContent = a.label;
+      b.addEventListener('click', a.onClick);
+      foot.appendChild(b);
+    }
+    card.appendChild(foot);
+    scrim.appendChild(card);
+    scrim.addEventListener('pointerdown', e => { if (e.target === scrim) this.closeModal(); });
+    this.app.appendChild(scrim);
+    this.modal = scrim;
+    this.modalSync = onSync ?? null;
+    const first = card.querySelector('input, select, button.primary') as HTMLElement | null;
+    setTimeout(() => first?.focus(), 50);
+  }
+
+  private modalSync: (() => void) | null = null;
+
+  /** Re-render an open layer manager after external changes. */
+  refreshModal(): void { this.modalSync?.(); }
+
+  closeModal(): void {
+    if (!this.modal) return;
+    const m = this.modal;
+    this.modal = null;
+    this.modalSync = null;
+    closeAnimated(m, 'closing', 160);
+  }
+
+  get modalOpen(): boolean { return this.modal !== null; }
+}

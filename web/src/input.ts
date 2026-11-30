@@ -8,6 +8,19 @@ export interface InputCallbacks {
   home(): void;
   escape(): void;
   interact(): void;
+  contextMenu?(sx: number, sy: number, e: MouseEvent): void;
+}
+
+/** Lets the editor take over single-pointer gestures while a tool is active. */
+export interface GestureInterceptor {
+  active(): boolean;
+  /** Return true to consume the press (start an editor gesture instead of panning). */
+  down(sx: number, sy: number, e: PointerEvent): boolean;
+  move(sx: number, sy: number, e: PointerEvent): void;
+  up(sx: number, sy: number, e: PointerEvent): void;
+  /** Return true to consume the double-click (e.g. finish a polygon). */
+  dbl(sx: number, sy: number): boolean;
+  cancel(): void;
 }
 
 interface PointerRec { x: number; y: number; t: number }
@@ -25,6 +38,9 @@ export class Input {
   private el: HTMLElement;
   private cam: Camera;
   private cb: InputCallbacks;
+  private gesture: GestureInterceptor | null = null;
+  private intercepting = false;
+  private spaceHeld = false;
 
   constructor(el: HTMLElement, cam: Camera, cb: InputCallbacks) {
     this.el = el; this.cam = cam; this.cb = cb;
@@ -36,8 +52,12 @@ export class Input {
     el.addEventListener('pointerleave', this.onLeave);
     el.addEventListener('wheel', this.onWheel, { passive: false });
     el.addEventListener('dblclick', this.onDbl);
+    el.addEventListener('contextmenu', this.onCtx);
     window.addEventListener('keydown', this.onKey);
+    window.addEventListener('keyup', this.onKeyUp);
   }
+
+  setGesture(g: GestureInterceptor | null): void { this.gesture = g; }
 
   dispose(): void {
     const el = this.el;
@@ -48,7 +68,9 @@ export class Input {
     el.removeEventListener('pointerleave', this.onLeave);
     el.removeEventListener('wheel', this.onWheel);
     el.removeEventListener('dblclick', this.onDbl);
+    el.removeEventListener('contextmenu', this.onCtx);
     window.removeEventListener('keydown', this.onKey);
+    window.removeEventListener('keyup', this.onKeyUp);
   }
 
   private local(e: PointerEvent | MouseEvent): { x: number; y: number } {
@@ -57,11 +79,23 @@ export class Input {
   }
 
   private onDown = (e: PointerEvent): void => {
-    if (e.button !== 0 && e.pointerType === 'mouse') return;
-    this.el.setPointerCapture(e.pointerId);
+    if (e.button === 2) return; // right-click → contextmenu
     const p = this.local(e);
-    this.pointers.set(e.pointerId, { x: p.x, y: p.y, t: performance.now() });
     this.cb.interact();
+    const wantPan = e.button === 1 || this.spaceHeld;
+    if (this.gesture && this.gesture.active() && !wantPan && e.button === 0 && this.pointers.size === 0) {
+      if (this.gesture.down(p.x, p.y, e)) {
+        this.el.setPointerCapture(e.pointerId);
+        this.pointers.set(e.pointerId, { x: p.x, y: p.y, t: performance.now() });
+        this.intercepting = true;
+        this.dragging = false;
+        this.cam.stopMotion();
+        return;
+      }
+    }
+    if (e.pointerType === 'mouse' && e.button !== 0 && e.button !== 1) return;
+    this.el.setPointerCapture(e.pointerId);
+    this.pointers.set(e.pointerId, { x: p.x, y: p.y, t: performance.now() });
     if (this.pointers.size === 1) {
       this.dragging = true;
       this.moved = 0;
@@ -71,6 +105,7 @@ export class Input {
       this.cam.stopMotion();
       this.el.classList.add('grabbing');
     } else if (this.pointers.size === 2) {
+      if (this.intercepting) { this.gesture?.cancel(); this.intercepting = false; }
       const [a, b] = [...this.pointers.values()];
       this.pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
       this.pinchMidX = (a.x + b.x) / 2; this.pinchMidY = (a.y + b.y) / 2;
@@ -86,6 +121,7 @@ export class Input {
       return;
     }
     rec.x = p.x; rec.y = p.y;
+    if (this.intercepting) { this.gesture?.move(p.x, p.y, e); return; }
     if (this.pointers.size === 2) {
       const [a, b] = [...this.pointers.values()];
       const dist = Math.hypot(a.x - b.x, a.y - b.y);
@@ -116,8 +152,14 @@ export class Input {
     if (!rec) return;
     this.pointers.delete(e.pointerId);
     try { this.el.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+    if (this.intercepting) {
+      this.intercepting = false;
+      const p = this.local(e);
+      this.gesture?.up(p.x, p.y, e);
+      if (this.pointers.size === 0) this.el.classList.remove('grabbing');
+      return;
+    }
     if (this.pointers.size === 1) {
-      // Pinch → single-finger drag continuation.
       const [rest] = [...this.pointers.values()];
       this.dragging = true;
       this.lastX = rest.x; this.lastY = rest.y; this.lastT = performance.now();
@@ -158,18 +200,30 @@ export class Input {
   private onDbl = (e: MouseEvent): void => {
     e.preventDefault();
     const p = this.local(e);
+    if (this.gesture && this.gesture.active() && this.gesture.dbl(p.x, p.y)) return;
     this.cam.zoomBy(e.shiftKey ? -1 : 1, p.x, p.y);
+  };
+
+  private onCtx = (e: MouseEvent): void => {
+    e.preventDefault();
+    const p = this.local(e);
+    this.cb.contextMenu?.(p.x, p.y, e);
+  };
+
+  private onKeyUp = (e: KeyboardEvent): void => {
+    if (e.key === ' ') this.spaceHeld = false;
   };
 
   private onKey = (e: KeyboardEvent): void => {
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+    if (e.key === ' ') { this.spaceHeld = true; e.preventDefault(); return; }
     const pan = 620;
     switch (e.key) {
-      case 'ArrowLeft': case 'a': case 'A': this.cam.panImpulse(-pan, 0); break;
-      case 'ArrowRight': case 'd': case 'D': this.cam.panImpulse(pan, 0); break;
-      case 'ArrowUp': case 'w': case 'W': this.cam.panImpulse(0, -pan); break;
-      case 'ArrowDown': case 's': case 'S': this.cam.panImpulse(0, pan); break;
+      case 'ArrowLeft': case 'a': case 'A': this.cam.panImpulse(pan, 0); break;
+      case 'ArrowRight': case 'd': case 'D': this.cam.panImpulse(-pan, 0); break;
+      case 'ArrowUp': case 'w': case 'W': this.cam.panImpulse(0, pan); break;
+      case 'ArrowDown': case 's': case 'S': this.cam.panImpulse(0, -pan); break;
       case '+': case '=': this.cam.zoomBy(0.5); break;
       case '-': case '_': this.cam.zoomBy(-0.5); break;
       case 'Home': this.cb.home(); break;
@@ -177,5 +231,5 @@ export class Input {
       default: return;
     }
     e.preventDefault();
-  };
+  }
 }
