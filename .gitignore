@@ -16,3 +16,6 @@
 /web/shots
 /.claude
 /target-*
+/web/.r3shots
+/web/probe.mjs
+/web/r3test.mjs

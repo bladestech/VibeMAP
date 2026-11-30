@@ -499,6 +499,7 @@ export class EditorController {
   private createPoint(p: Pos): void {
     const m = this.newMarker({ type: 'point', pos: p, icon: 'pin', label: 'New marker' });
     this.pushCreate(m);
+    this.setTool('select');
     this.select(m.id);
     this.host.pulse(p);
   }
@@ -513,6 +514,7 @@ export class EditorController {
   private commitCircle(center: Pos, radius: number): void {
     const m = this.newMarker({ type: 'circle', center, radius: Math.round(radius), label: 'New circle' });
     this.pushCreate(m);
+    this.setTool('select');
     this.select(m.id);
   }
 
@@ -521,6 +523,7 @@ export class EditorController {
     const max = { x: Math.max(a.x, b.x), z: Math.max(a.z, b.z) };
     const m = this.newMarker({ type: 'rect', min, max, label: 'New area' });
     this.pushCreate(m);
+    this.setTool('select');
     this.select(m.id);
   }
 
@@ -547,6 +550,7 @@ export class EditorController {
       const after = clone(target);
       after.holes = [...(after.holes ?? []), d.points.map(p => ({ ...p }))];
       this.commitEdit(before, after, 'Add hole');
+      this.setTool('select');
       this.select(after.id);
       this.host.invalidate(); this.host.stateChanged();
       return;
@@ -557,6 +561,7 @@ export class EditorController {
       ? this.newMarker({ type: 'polygon', points: d.points.map(p => ({ ...p })), label: 'New area' })
       : this.newMarker({ type: 'polyline', points: d.points.map(p => ({ ...p })), label: 'New line', style: { ...this.defaultStyle(), fill_opacity: 0 } });
     this.pushCreate(m);
+    this.setTool('select');
     this.select(m.id);
     this.host.invalidate(); this.host.stateChanged();
   }
@@ -787,7 +792,7 @@ export class EditorController {
 
   // ---------- keyboard ----------
   private onKey(e: KeyboardEvent): void {
-    if (!this.active) return;
+    if (!this.active || this.host.cam.mode3d) return;
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
     if (e.key === 'Alt') { this.altHeld = true; return; }

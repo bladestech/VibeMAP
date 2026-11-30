@@ -86,7 +86,10 @@ export class SearchPalette {
     input.addEventListener('input', () => this.query(input.value));
     input.addEventListener('keydown', e => this.onKey(e));
     this.query('');
-    setTimeout(() => input.focus(), 40);
+    // Focus synchronously (button clicks steal focus back after the handler),
+    // then re-assert next frame in case the entrance animation delayed layout.
+    input.focus({ preventScroll: true });
+    requestAnimationFrame(() => { if (this.input === input) input.focus({ preventScroll: true }); });
   }
 
   close(): void {

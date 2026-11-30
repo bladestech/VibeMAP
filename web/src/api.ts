@@ -20,6 +20,8 @@ export interface Backend {
   widgets(): Promise<Widget[]>;
   subscribe(h: LiveHandlers): void;
   loadTile(world: string, lod: number, tx: number, tz: number, version: number): Promise<TileImage | null>;
+  /** 16-bit height samples (v = height − min_y + 1). Absent when heights are off. */
+  loadHeightTile?(world: string, lod: number, tx: number, tz: number): Promise<Uint16Array | null>;
   dispose(): void;
 }
 
@@ -109,6 +111,36 @@ class HttpBackend implements Backend {
     return createImageBitmap(blob);
   }
 
+  private heightWorkers: Worker[] = [];
+  private heightJobs = new Map<number, (data: Uint16Array | null) => void>();
+  private heightSeq = 0;
+
+  async loadHeightTile(world: string, lod: number, tx: number, tz: number): Promise<Uint16Array | null> {
+    if (this.settings.heights !== true) return null;
+    const url = `tiles/${encodeURIComponent(world)}/${lod}/${tx}_${tz}.h.png`;
+    const res = await fetch(url);
+    if (!res.ok) return null;
+    const buffer = await res.arrayBuffer();
+    if (typeof DecompressionStream === 'undefined') return decodeHeight8Bit(buffer);
+    if (!this.heightWorkers.length) {
+      for (let i = 0; i < 2; i++) {
+        const wk = new Worker(new URL('./png16.worker.ts', import.meta.url), { type: 'module' });
+        wk.onmessage = (ev: MessageEvent<{ id: number; data: ArrayBuffer | null }>) => {
+          const cb = this.heightJobs.get(ev.data.id);
+          this.heightJobs.delete(ev.data.id);
+          cb?.(ev.data.data ? new Uint16Array(ev.data.data) : null);
+        };
+        wk.onerror = () => { /* failed decode → tile stays missing */ };
+        this.heightWorkers.push(wk);
+      }
+    }
+    return new Promise(resolve => {
+      const id = this.heightSeq++;
+      this.heightJobs.set(id, resolve);
+      this.heightWorkers[id % this.heightWorkers.length].postMessage({ id, buffer }, [buffer]);
+    });
+  }
+
   subscribe(h: LiveHandlers): void {
     this.handlers = h;
     if (!this.live) { this.startPolling(); return; }
@@ -177,7 +209,24 @@ class HttpBackend implements Backend {
   dispose(): void {
     this.es?.close();
     if (this.pollTimer) clearInterval(this.pollTimer);
+    this.heightWorkers.forEach(w => w.terminate());
   }
+}
+
+/** Fallback when DecompressionStream is unavailable: 8-bit canvas decode ×257. */
+async function decodeHeight8Bit(buffer: ArrayBuffer): Promise<Uint16Array | null> {
+  try {
+    const bmp = await createImageBitmap(new Blob([buffer], { type: 'image/png' }));
+    const cnv = document.createElement('canvas');
+    cnv.width = bmp.width; cnv.height = bmp.height;
+    const ctx = cnv.getContext('2d', { willReadFrequently: true })!;
+    ctx.drawImage(bmp, 0, 0);
+    bmp.close();
+    const px = ctx.getImageData(0, 0, cnv.width, cnv.height).data;
+    const out = new Uint16Array(cnv.width * cnv.height);
+    for (let i = 0; i < out.length; i++) out[i] = px[i * 4 + 3] === 0 ? 0 : px[i * 4] * 257;
+    return out;
+  } catch { return null; }
 }
 
 export async function createBackend(): Promise<Backend> {

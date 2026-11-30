@@ -2,9 +2,10 @@
 // Dev-only mock terrain: procedural biome-ish tiles rendered off-thread.
 import { heightAt, moistureAt, worldSeed, SEA_LEVEL, type WorldSeed } from './noise';
 
-interface Job { id: number; world: string; lod: number; tx: number; tz: number }
+interface Job { id: number; world: string; lod: number; tx: number; tz: number; kind?: 'color' | 'height' }
 
 const SIZE = 512;
+const MIN_Y = -64;
 
 function hash2(x: number, z: number, seed: number): number {
   let h = seed ^ Math.imul(x, 374761393) ^ Math.imul(z, 668265263);
@@ -96,8 +97,26 @@ function colorNether(wx: number, wz: number, h: number, w: WorldSeed, out: Uint8
   out[i + 2] = 46 + j * 0.6;
 }
 
+/** Height samples through the same noise field: v = round(h) − min_y + 1, 0 = void. */
+function renderHeight(job: Job): ArrayBuffer {
+  const w = worldSeed(job.world);
+  const step = Math.pow(2, job.lod);
+  const baseX = job.tx * SIZE * step, baseZ = job.tz * SIZE * step;
+  const out = new Uint16Array(SIZE * SIZE);
+  for (let pz = 0; pz < SIZE; pz++) {
+    const wz = baseZ + pz * step;
+    for (let px = 0; px < SIZE; px++) {
+      const wx = baseX + px * step;
+      const h = heightAt(wx, wz, w);
+      if (w.kind === 'end' && h < 40) continue; // void → 0
+      out[pz * SIZE + px] = Math.max(1, Math.round(h) - MIN_Y + 1);
+    }
+  }
+  return out.buffer;
+}
+
 self.onmessage = (ev: MessageEvent<Job>) => {
   const job = ev.data;
-  const buffer = render(job);
+  const buffer = job.kind === 'height' ? renderHeight(job) : render(job);
   (self as unknown as Worker).postMessage({ id: job.id, buffer }, [buffer]);
 };

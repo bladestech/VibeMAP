@@ -19,8 +19,21 @@ export class Pulse {
   draw(ctx: CanvasRenderingContext2D, cam: Camera, now: number): void {
     if (!this.rings.length) return;
     const color = parseColor(cssVar('--amber') || '#f5a623')!;
-    const X = (x: number) => cam.worldToScreenX(x);
-    const Y = (z: number) => cam.worldToScreenY(z);
+    const ringPath = (x: number, z: number, radiusPx: number) => {
+      ctx.beginPath();
+      if (!cam.mode3d) {
+        const p = cam.project(x, z);
+        ctx.arc(p.x, p.y, radiusPx, 0, Math.PI * 2);
+        return;
+      }
+      const wr = radiusPx / cam.scale;
+      for (let i = 0; i <= 32; i++) {
+        const a = (i / 32) * Math.PI * 2;
+        const p = cam.project(x + Math.cos(a) * wr, z + Math.sin(a) * wr);
+        if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+      }
+      ctx.closePath();
+    };
     ctx.save();
     this.rings = this.rings.filter(r => now - r.start < this.duration);
     for (const r of this.rings) {
@@ -30,14 +43,12 @@ export class Pulse {
         if (tt < 0 || tt > 1) continue;
         const radius = 8 + tt * 46;
         const alpha = (1 - tt) * 0.8;
-        ctx.beginPath();
-        ctx.arc(X(r.x), Y(r.z), radius, 0, Math.PI * 2);
+        ringPath(r.x, r.z, radius);
         ctx.strokeStyle = rgba(color, alpha);
         ctx.lineWidth = 2.5 * (1 - tt) + 0.5;
         ctx.stroke();
       }
-      ctx.beginPath();
-      ctx.arc(X(r.x), Y(r.z), 3.5, 0, Math.PI * 2);
+      ringPath(r.x, r.z, 3.5);
       ctx.fillStyle = rgba(color, 1 - t);
       ctx.fill();
     }

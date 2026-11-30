@@ -28,12 +28,14 @@ export class EditorUI {
   private sheetId: string | null = null;
   private enterBtn: HTMLElement | null = null;
   private modal: HTMLElement | null = null;
+  private mode3d: () => boolean;
 
-  constructor(editor: EditorController, app: HTMLElement, layers: () => Layer[], world: () => string) {
+  constructor(editor: EditorController, app: HTMLElement, layers: () => Layer[], world: () => string, mode3d: () => boolean = () => false) {
     this.editor = editor;
     this.app = app;
     this.layers = layers;
     this.world = world;
+    this.mode3d = mode3d;
   }
 
   /** Floating "Enter editor" affordance shown when signed out (mock/demo). */
@@ -49,7 +51,8 @@ export class EditorUI {
 
   sync(): void {
     const active = this.editor.active;
-    if (this.enterBtn) this.enterBtn.hidden = active;
+    this.app.classList.toggle('editing', active);
+    if (this.enterBtn) this.enterBtn.hidden = active || this.mode3d();
     if (active && !this.toolbar) this.buildToolbar();
     if (!active && this.toolbar) { this.toolbar.remove(); this.toolbar = null; }
     if (!active && this.sheet) { this.sheet.remove(); this.sheet = null; this.sheetId = null; }
@@ -68,6 +71,8 @@ export class EditorUI {
     const bar = el('div', 'editor-toolbar glass');
     bar.setAttribute('role', 'toolbar');
     bar.setAttribute('aria-label', 'Map editor tools');
+    // Tools live in a scrollable strip so the identity pill + Leave never get pushed off.
+    const scroll = el('div', 'et-scroll');
     const group = el('div', 'et-group');
     for (const t of TOOLS) {
       const b = el('button', 'btn et-tool');
@@ -79,15 +84,15 @@ export class EditorUI {
       b.addEventListener('click', () => this.editor.setTool(t.tool));
       group.appendChild(b);
     }
-    bar.appendChild(group);
-    bar.appendChild(el('div', 'et-sep'));
+    scroll.appendChild(group);
+    scroll.appendChild(el('div', 'et-sep'));
 
     const snap = el('button', 'btn et-snap');
     snap.innerHTML = iconSvg('target', 16);
     snap.title = 'Toggle snapping (hold Alt to bypass)';
     snap.setAttribute('aria-label', 'Toggle snapping');
     snap.addEventListener('click', () => this.editor.toggleSnap());
-    bar.appendChild(snap);
+    scroll.appendChild(snap);
 
     const undo = el('button', 'btn et-undo');
     undo.innerHTML = iconSvg('undo', 16);
@@ -99,8 +104,8 @@ export class EditorUI {
     redo.title = 'Redo (Ctrl+Shift+Z)';
     redo.setAttribute('aria-label', 'Redo');
     redo.addEventListener('click', () => this.editor.redo());
-    bar.appendChild(undo); bar.appendChild(redo);
-    bar.appendChild(el('div', 'et-sep'));
+    scroll.appendChild(undo); scroll.appendChild(redo);
+    scroll.appendChild(el('div', 'et-sep'));
 
     const layerWrap = el('div', 'et-layer');
     layerWrap.appendChild(el('span', 'et-layer-label')).textContent = 'Layer';
@@ -114,11 +119,18 @@ export class EditorUI {
     manage.setAttribute('aria-label', 'Manage layers');
     manage.addEventListener('click', () => this.openLayerManager());
     layerWrap.appendChild(manage);
-    bar.appendChild(layerWrap);
-    bar.appendChild(el('div', 'et-sep'));
+    scroll.appendChild(layerWrap);
+    bar.appendChild(scroll);
+
+    const hint = el('div', 'et-hint3d');
+    hint.innerHTML = iconSvg('box', 13);
+    hint.appendChild(el('span')).textContent = 'Switch to 2D to edit';
+    hint.hidden = true;
+    bar.appendChild(hint);
 
     const who = el('div', 'et-who');
     who.innerHTML = iconSvg('edit', 14);
+    who.appendChild(el('span', 'et-who-pre')).textContent = 'Editing as';
     const name = el('span', 'et-who-name');
     who.appendChild(name);
     bar.appendChild(who);
@@ -135,14 +147,20 @@ export class EditorUI {
 
   private syncToolbar(): void {
     const bar = this.toolbar!;
+    const in3d = this.mode3d();
+    bar.classList.toggle('in-3d', in3d);
+    const hint = bar.querySelector('.et-hint3d') as HTMLElement;
+    hint.hidden = !in3d;
     bar.querySelectorAll('.et-tool').forEach(b => {
       const on = (b as HTMLElement).dataset.tool === this.editor.tool;
       b.setAttribute('aria-pressed', String(on));
       b.classList.toggle('on', on);
+      (b as HTMLButtonElement).disabled = in3d;
     });
-    const snap = bar.querySelector('.et-snap') as HTMLElement;
+    const snap = bar.querySelector('.et-snap') as HTMLButtonElement;
     snap.classList.toggle('on', this.editor.snapEnabled);
     snap.setAttribute('aria-pressed', String(this.editor.snapEnabled));
+    snap.disabled = in3d;
     (bar.querySelector('.et-undo') as HTMLButtonElement).disabled = !this.editor.canUndo;
     (bar.querySelector('.et-redo') as HTMLButtonElement).disabled = !this.editor.canRedo;
     (bar.querySelector('.et-who-name') as HTMLElement).textContent = this.editor.session?.player ?? '';
@@ -310,11 +328,9 @@ export class EditorUI {
     }
 
     // label + tooltip
-    body.appendChild(this.field('Label', (() => {
-      const i = el('input', 'field-input', { value: m.label ?? '', placeholder: 'Name this place' });
-      i.addEventListener('change', () => this.editor.updateSelected({ label: i.value || null }));
-      return i;
-    })()));
+    const labelInput = el('input', 'field-input', { value: m.label ?? '', placeholder: 'Name this place' });
+    labelInput.addEventListener('change', () => this.editor.updateSelected({ label: labelInput.value || null }));
+    body.appendChild(this.field('Label', labelInput));
     body.appendChild(this.field('Tooltip', (() => {
       const i = el('input', 'field-input', { value: m.tooltip ?? '', placeholder: 'Shown on hover' });
       i.addEventListener('change', () => this.editor.updateSelected({ tooltip: i.value || null }));
@@ -391,6 +407,8 @@ export class EditorUI {
 
     this.app.appendChild(sheet);
     this.sheet = sheet;
+    // Make the post-draw flow obvious: land in the name field, ready to type.
+    setTimeout(() => { labelInput.focus({ preventScroll: true }); labelInput.select(); }, 90);
   }
 
   private patchStyle(patch: Partial<Style>): void {

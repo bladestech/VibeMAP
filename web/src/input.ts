@@ -35,6 +35,11 @@ export class Input {
   private velX = 0; private velY = 0;
   private pinchDist = 0;
   private pinchMidX = 0; private pinchMidY = 0;
+  private pinchAngle = 0;
+  private rotating = false;
+  private rotMoved = 0;
+  private rotVel = 0;
+  private suppressCtx = false;
   private el: HTMLElement;
   private cam: Camera;
   private cb: InputCallbacks;
@@ -79,9 +84,25 @@ export class Input {
   }
 
   private onDown = (e: PointerEvent): void => {
-    if (e.button === 2) return; // right-click → contextmenu
+    this.suppressCtx = false;
+    if (e.button === 2) {
+      // Right-drag orbits/tilts in 3D; a plain right-click still opens the menu.
+      if (this.cam.mode3d) {
+        const p = this.local(e);
+        this.el.setPointerCapture(e.pointerId);
+        this.pointers.set(e.pointerId, { x: p.x, y: p.y, t: performance.now() });
+        this.rotating = true;
+        this.rotMoved = 0;
+        this.rotVel = 0;
+        this.lastX = p.x; this.lastY = p.y; this.lastT = performance.now();
+        this.cam.catchOrbit();
+        this.cb.interact();
+      }
+      return;
+    }
     const p = this.local(e);
     this.cb.interact();
+    this.cam.catchOrbit();
     const wantPan = e.button === 1 || this.spaceHeld;
     if (this.gesture && this.gesture.active() && !wantPan && e.button === 0 && this.pointers.size === 0) {
       if (this.gesture.down(p.x, p.y, e)) {
@@ -108,6 +129,7 @@ export class Input {
       if (this.intercepting) { this.gesture?.cancel(); this.intercepting = false; }
       const [a, b] = [...this.pointers.values()];
       this.pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+      this.pinchAngle = Math.atan2(b.y - a.y, b.x - a.x);
       this.pinchMidX = (a.x + b.x) / 2; this.pinchMidY = (a.y + b.y) / 2;
       this.dragging = false;
     }
@@ -121,16 +143,38 @@ export class Input {
       return;
     }
     rec.x = p.x; rec.y = p.y;
+    if (this.rotating) {
+      const now = performance.now();
+      const dx = p.x - this.lastX, dy = p.y - this.lastY;
+      const dt = Math.max(1, now - this.lastT) / 1000;
+      this.cam.rotateBy(dx * 0.0045, dy * 0.0035);
+      this.rotMoved += Math.abs(dx) + Math.abs(dy);
+      this.rotVel = this.rotVel * 0.7 + (dx * 0.0045 / dt) * 0.3;
+      this.lastX = p.x; this.lastY = p.y; this.lastT = now;
+      if (this.rotMoved > 6) this.suppressCtx = true;
+      return;
+    }
     if (this.intercepting) { this.gesture?.move(p.x, p.y, e); return; }
     if (this.pointers.size === 2) {
       const [a, b] = [...this.pointers.values()];
       const dist = Math.hypot(a.x - b.x, a.y - b.y);
       const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
+      const angle = Math.atan2(b.y - a.y, b.x - a.x);
       if (this.pinchDist > 0 && dist > 0) {
-        this.cam.panBy(midX - this.pinchMidX, midY - this.pinchMidY);
-        this.cam.zoomImmediate(Math.log2(dist / this.pinchDist), midX, midY);
+        if (this.cam.mode3d) {
+          // Two fingers: pinch zooms, twist rotates, vertical drag tilts.
+          let dA = angle - this.pinchAngle;
+          if (dA > Math.PI) dA -= Math.PI * 2;
+          if (dA < -Math.PI) dA += Math.PI * 2;
+          this.cam.rotateBy(-dA, (midY - this.pinchMidY) * 0.0022);
+          this.cam.zoomImmediate(Math.log2(dist / this.pinchDist), midX, midY);
+        } else {
+          this.cam.panBy(midX - this.pinchMidX, midY - this.pinchMidY);
+          this.cam.zoomImmediate(Math.log2(dist / this.pinchDist), midX, midY);
+        }
       }
       this.pinchDist = dist;
+      this.pinchAngle = angle;
       this.pinchMidX = midX; this.pinchMidY = midY;
       this.moved = 100;
       return;
@@ -152,6 +196,16 @@ export class Input {
     if (!rec) return;
     this.pointers.delete(e.pointerId);
     try { this.el.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+    if (this.rotating) {
+      this.rotating = false;
+      if (this.rotMoved > 6) {
+        this.suppressCtx = true;
+        const stale = performance.now() - this.lastT > 90;
+        if (!stale) this.cam.flingRotate(this.rotVel);
+      }
+      if (this.pointers.size === 0) this.el.classList.remove('grabbing');
+      return;
+    }
     if (this.intercepting) {
       this.intercepting = false;
       const p = this.local(e);
@@ -206,6 +260,7 @@ export class Input {
 
   private onCtx = (e: MouseEvent): void => {
     e.preventDefault();
+    if (this.suppressCtx) { this.suppressCtx = false; return; }
     const p = this.local(e);
     this.cb.contextMenu?.(p.x, p.y, e);
   };
@@ -226,6 +281,12 @@ export class Input {
       case 'ArrowDown': case 's': case 'S': this.cam.panImpulse(0, -pan); break;
       case '+': case '=': this.cam.zoomBy(0.5); break;
       case '-': case '_': this.cam.zoomBy(-0.5); break;
+      case 'q': case 'Q': if (this.cam.mode3d) this.cam.rotateBy(0.07, 0); else return; break;
+      case 'e': case 'E': if (this.cam.mode3d) this.cam.rotateBy(-0.07, 0); else return; break;
+      case 'r': case 'R': case 'PageUp':
+        if (this.cam.mode3d) this.cam.rotateBy(0, 0.05); else return; break;
+      case 'f': case 'F': case 'PageDown':
+        if (this.cam.mode3d) this.cam.rotateBy(0, -0.05); else return; break;
       case 'Home': this.cb.home(); break;
       case 'Escape': this.cb.escape(); break;
       default: return;

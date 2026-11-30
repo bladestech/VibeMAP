@@ -218,15 +218,18 @@ export class Waypoints {
   /** Draw personal waypoints + the shared hash pin on the overlay. */
   draw(ctx: CanvasRenderingContext2D, cam: Camera): void {
     const world = this.host.world();
-    const X = (x: number) => cam.worldToScreenX(x);
-    const Y = (z: number) => cam.worldToScreenY(z);
+    const put = (x: number, z: number, color: string, icon: string, label: string, big = false) => {
+      const pr = cam.project(x, z);
+      if (pr.depth < 0) return;
+      this.pin(ctx, pr.x, pr.y, color, icon, label, big);
+    };
     for (const wp of this.list) {
       if (wp.world !== world) continue;
-      this.pin(ctx, X(wp.x), Y(wp.z), wp.color, hasIcon(wp.icon) ? wp.icon : 'waypoint', wp.name);
+      put(wp.x, wp.z, wp.color, hasIcon(wp.icon) ? wp.icon : 'waypoint', wp.name);
     }
     if (this.hashPin) {
       const amber = cssVar('--amber') || '#f5a623';
-      this.pin(ctx, X(this.hashPin.x), Y(this.hashPin.z), amber, 'pin', this.hashPin.name, true);
+      put(this.hashPin.x, this.hashPin.z, amber, 'pin', this.hashPin.name, true);
     }
   }
 

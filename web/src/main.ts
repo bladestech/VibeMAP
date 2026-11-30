@@ -21,6 +21,8 @@ import { MeasureTool } from './measure';
 import { Minimap } from './minimap';
 import { Waypoints } from './waypoints';
 import { Pulse } from './pulse';
+import { HeightField } from './heights';
+import { TerrainUI } from './terrainui';
 
 const app = document.getElementById('app')!;
 
@@ -149,6 +151,12 @@ const renderer = new TileRenderer(
 );
 const playerMarkers = new PlayerMarkers(playerLayer);
 const widgetHost = new WidgetHost(map, worldWidgets);
+
+// ---------- 3D terrain ----------
+const heights = new HeightField((w, l, x, z) =>
+  backend?.loadHeightTile ? backend.loadHeightTile(w, l, x, z) : Promise.resolve(null));
+renderer.attachHeights(heights);
+cam.heightFn = (x, z) => heights.sample(world, x, z);
 const popup = new Popup(map);
 const tooltip = new Tooltip();
 const layerPanel = new LayerPanel();
@@ -183,8 +191,16 @@ const editor: EditorController = new EditorController({
   stateChanged: () => { editorUI.sync(); overlayDirty = true; },
   pulse: pos => pulse.trigger(pos)
 });
-const editorUI = new EditorUI(editor, app, () => layers, () => world);
+const editorUI = new EditorUI(editor, app, () => layers, () => world, () => cam.mode3d);
 editorUI.mountEnterButton(() => editorUI.openLogin());
+
+const terrain = new TerrainUI({
+  cam,
+  renderer,
+  ticks: () => widgetHost.worldTicks(world),
+  invalidate: () => { overlayDirty = true; },
+  modeChanged: () => { editorUI.sync(); overlayDirty = true; writeHash(); }
+}, app, navbar);
 
 const waypoints = new Waypoints({
   cam,
@@ -231,7 +247,7 @@ const search = new SearchPalette({
 }, app);
 
 overlay.extraDraw = (ctx, c) => {
-  editor.drawExtra(ctx, c);
+  if (!c.mode3d) editor.drawExtra(ctx, c);
   measure.draw(ctx, c);
   waypoints.draw(ctx, c);
   pulse.draw(ctx, c, performance.now());
@@ -266,7 +282,7 @@ function markerAnchor(m: Marker): Pos {
 }
 
 // ---------- hash ----------
-function parseHash(): { world?: string; x?: number; z?: number; zoom?: number; pin?: HashPin } {
+function parseHash(): { world?: string; x?: number; z?: number; zoom?: number; pin?: HashPin; td?: { pitch: number; yaw: number } } {
   const h = location.hash.replace(/^#/, '');
   if (!h || h.startsWith('editor=')) return {};
   const parts = h.split(';');
@@ -282,12 +298,20 @@ function parseHash(): { world?: string; x?: number; z?: number; zoom?: number; p
       pin = { x: px, z: pz, name: seg.slice(2).join(',') ? decodeURIComponent(seg.slice(2).join(',')) : 'Shared pin' };
     }
   }
-  return { world: decodeURIComponent(parts[0]), x, z, zoom, pin };
+  let td: { pitch: number; yaw: number } | undefined;
+  const tdPart = parts.find(p => p.startsWith('3d='));
+  if (tdPart) {
+    const seg = tdPart.slice(3).split(',');
+    const pitch = parseFloat(seg[0]), yaw = parseFloat(seg[1]);
+    if (Number.isFinite(pitch) && Number.isFinite(yaw)) td = { pitch, yaw };
+  }
+  return { world: decodeURIComponent(parts[0]), x, z, zoom, pin, td };
 }
 
 function hashString(): string {
   let h = `#${encodeURIComponent(world)};${cam.cx.toFixed(1)};${cam.cz.toFixed(1)};${cam.zoom.toFixed(2)}`;
   if (activePin) h += `;pin=${activePin.x},${activePin.z},${encodeURIComponent(activePin.name)}`;
+  if (cam.mode3d) h += `;3d=${(cam.pitch * 180 / Math.PI).toFixed(1)},${(cam.yaw * 180 / Math.PI).toFixed(1)}`;
   return h;
 }
 
@@ -571,7 +595,7 @@ function showContextMenu(sx: number, sy: number): void {
     navbar.querySelector('.nav-measure')!.setAttribute('aria-pressed', 'true');
     navbar.querySelector('.nav-measure')!.classList.add('on');
   });
-  if (editor.active) {
+  if (editor.active && !cam.mode3d) {
     menu.appendChild(el('div', 'ctx-sep'));
     item('pin', 'Add marker here', () => editor.placeMarkerHere(w));
   }
@@ -590,7 +614,7 @@ function showContextMenu(sx: number, sy: number): void {
 
 // ---------- input ----------
 const gesture: GestureInterceptor = {
-  active: () => editor.active || measure.enabled,
+  active: () => (editor.active && !cam.mode3d) || measure.enabled,
   down: (sx, sy, e) => editor.active ? editor.down(sx, sy, e) : measure.down(sx, sy, e),
   move: (sx, sy, e) => { if (editor.active) editor.move(sx, sy, e); else measure.move(sx, sy, e); },
   up: (sx, sy, e) => { if (editor.active) editor.up(sx, sy, e); else measure.up(); },
@@ -601,7 +625,7 @@ const gesture: GestureInterceptor = {
 const input = new Input(map, cam, {
   click(sx, sy) {
     closeWorldMenu();
-    if (editor.active && editor.tool === 'select' && editor.clickSelect(sx, sy)) return;
+    if (editor.active && !cam.mode3d && editor.tool === 'select' && editor.clickSelect(sx, sy)) return;
     const hit = overlay.hitTest(sx, sy, cam);
     if (hit) popup.show(hit, markerAnchor(hit));
     else popup.hide();
@@ -714,7 +738,10 @@ function frame(now: number): void {
   last = now;
   cam.update(dt);
   const camDirty = cam.consumeDirty();
+  terrain.frame();
   if (pulse.active) overlayDirty = true;
+  // Terrain arriving under static markers/labels needs an overlay repaint too.
+  if (now - heights.lastChange < 400) overlayDirty = true;
 
   if (wasFollowing && !cam.follow) stopFollow(true);
 
@@ -781,6 +808,10 @@ async function init(): Promise<void> {
   settings = backend.settings;
   renderer.maxLod = settings.max_lod;
   renderer.tileSize = settings.tile_size;
+  heights.maxLod = settings.max_lod;
+  heights.tileSize = settings.tile_size;
+  for (const w of settings.worlds) heights.setMinY(w.name, w.min_y ?? -64);
+  terrain.setHeightsAvailable(settings.heights === true);
   const title = (settings.ui?.title as string) || 'VibeMAP';
   document.title = `${title} — live world map`;
 
@@ -802,6 +833,10 @@ async function init(): Promise<void> {
   } else {
     cam.snapTo(spawn.x, spawn.z, -1.35);
     cam.zoom = -3.3;
+  }
+  if (hash.td && renderer.canTerrain && settings.heights === true) {
+    cam.restore3D(hash.td.pitch, hash.td.yaw);
+    terrain.sync();
   }
 
   setConn(backend.kind);

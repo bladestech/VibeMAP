@@ -420,6 +420,21 @@ export class WidgetHost {
     return wrap;
   }
 
+  /** Interpolated ticks of a world's clock widget (any clock as fallback); null if none. */
+  worldTicks(world: string): number | null {
+    const now = performance.now();
+    let fallback: number | null = null;
+    for (const win of this.wins.values()) {
+      const c = win.clock;
+      if (!c) continue;
+      const t = ((c.base + (c.ticking ? (now - c.at) / 50 : 0)) % 24000 + 24000) % 24000;
+      const a = win.widget.anchor;
+      if (a.type === 'world' && a.world === world) return t;
+      if (fallback === null) fallback = t;
+    }
+    return fallback;
+  }
+
   frame(cam: Camera, world: string, now: number): void {
     for (const win of this.wins.values()) {
       if (win.clock && !win.collapsed) this.tickClock(win.clock, now);
@@ -429,11 +444,17 @@ export class WidgetHost {
           win.el.style.display = 'none';
           continue;
         }
+        const pr = cam.project(a.pos.x, a.pos.z);
+        if (pr.depth < 0) {
+          win.el.style.display = 'none';
+          continue;
+        }
         win.el.style.display = '';
+        win.el.style.opacity = cam.occluded(a.pos.x, a.pos.z) ? '0.35' : '';
         // Offset from the anchor like a callout; clamp so it never leaves the viewport.
         const ww = win.el.offsetWidth || 228, wh = win.el.offsetHeight || 120;
-        const sx = clamp(cam.worldToScreenX(a.pos.x) + 12, 8, Math.max(8, this.vw - ww - 8));
-        const sy = clamp(cam.worldToScreenY(a.pos.z) + 12, 76, Math.max(76, this.vh - wh - 8));
+        const sx = clamp(pr.x + 12, 8, Math.max(8, this.vw - ww - 8));
+        const sy = clamp(pr.y + 12, 76, Math.max(76, this.vh - wh - 8));
         win.el.style.translate = `${sx.toFixed(1)}px ${sy.toFixed(1)}px`;
       }
     }

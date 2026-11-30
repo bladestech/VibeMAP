@@ -20,12 +20,13 @@ const SETTINGS: Settings = {
   max_lod: MAX_LOD,
   format: 'webp',
   worlds: [
-    { name: 'world', dimension: 'minecraft:overworld', spawn: [0, 64, 0], tile_bounds: BOUNDS },
-    { name: 'world_nether', dimension: 'minecraft:the_nether', spawn: [120, 40, -80], tile_bounds: BOUNDS },
-    { name: 'world_the_end', dimension: 'minecraft:the_end', spawn: [0, 60, 0], tile_bounds: BOUNDS }
+    { name: 'world', dimension: 'minecraft:overworld', spawn: [0, 64, 0], tile_bounds: BOUNDS, min_y: -64 },
+    { name: 'world_nether', dimension: 'minecraft:the_nether', spawn: [120, 40, -80], tile_bounds: BOUNDS, min_y: -64 },
+    { name: 'world_the_end', dimension: 'minecraft:the_end', spawn: [0, 60, 0], tile_bounds: BOUNDS, min_y: -64 }
   ],
   ui: { title: 'VibeMAP', default_world: 'world' },
-  editor: true
+  editor: true,
+  heights: true
 };
 
 function findLand(rng: () => number, tx: number, tz: number, world: string): Pos {
@@ -359,6 +360,14 @@ export function createMockBackend(): Backend {
     });
   }
 
+  function loadHeightTile(world: string, lod: number, tx: number, tz: number): Promise<Uint16Array | null> {
+    return new Promise(resolve => {
+      const id = jobSeq++;
+      pendingJobs.set(id, buf => resolve(buf ? new Uint16Array(buf) : null));
+      workers[workerSeq++ % workers.length].postMessage({ id, world, lod, tx, tz, kind: 'height' });
+    });
+  }
+
   // --- widgets ------------------------------------------------------------
   let ticks = 6000;
   let weather: WeatherState = 'clear';
@@ -659,6 +668,7 @@ export function createMockBackend(): Backend {
       if (!disposed) start();
     },
     loadTile,
+    loadHeightTile,
     dispose() {
       disposed = true;
       timers.forEach(clearInterval);

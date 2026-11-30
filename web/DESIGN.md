@@ -105,11 +105,24 @@ mock.ts        dev demo: 3 worlds, 8 towns + claims/roads/1 200 survey stakes,
                layers (Regions ▸ Counties) + a full in-memory editor API
 mock.worker.ts procedural terrain tiles (noise → biomes, water, north shading)
 noise.ts       shared deterministic terrain field (worker + marker placement)
-camera.ts      spring zoom (cursor-anchored), momentum pan, fly-to, follow, bounds
+camera.ts      spring zoom (cursor-anchored), momentum pan, fly-to, follow, bounds;
+               3D orbit rig (pitch/yaw springs, inertia, cinematic entry orbit),
+               project()/screenToWorld()/occluded() against the height field
 input.ts       pointer drag/pinch, wheel (ctrl = trackpad pinch), dblclick, WASD/arrows,
-               space/middle-drag pan, right-click context menu, GestureInterceptor slot
+               space/middle-drag pan, right-drag orbit/tilt + two-finger twist in 3D,
+               Q/E/R/F keys, right-click context menu, GestureInterceptor slot
 renderer.ts    WebGL2 tiles (canvas-2d fallback): LRU cache, parent-lod stand-in,
-               crossfades, mipmap/linear out, nearest magnification past lod 0
+               crossfades, mipmap/linear out, nearest magnification past lod 0;
+               3D displaced-mesh pass, relief hillshade pass, sky gradient + fog
+heights.ts     HeightField: 16-bit height-tile pyramid (R16UI GPU upload + 64²
+               CPU bilinear copy), ancestor fallback, LRU 300 / 8 concurrent
+png16.worker.ts 16-bit greyscale PNG decoder (IHDR/IDAT parse, DecompressionStream
+               inflate, unfilter bpp=2 incl. Paeth, big-endian Uint16 out)
+sun.ts         sun model: server ticks → azimuth/elevation/night factor; sky
+               palette interpolation (day/dusk/night) shared by 3D + relief
+terrainui.ts   navbar 3D/Relief buttons + the permanent terrain dock (compass,
+               tilt/height/orbit/reset, sun azimuth/elevation/time-sync, relief,
+               mesh quality, atmosphere)
 overlay.ts     canvas-2d shapes + point icons + grid-hash label collision + hit-test;
                extraDraw hook for editor handles/drafts, measure, waypoint pins, pulse
 players.ts     DOM player markers, interpolation, yaw, label collision, follow
@@ -218,6 +231,74 @@ pin. The right-click context menu offers "Add waypoint here", "Copy coordinates"
 **Pulse** (`pulse.ts`) — two staggered expanding amber rings + centre dot
 (1 100 ms) mark every fly-to target, drawn in the overlay extra-pass.
 
+### Round 3 — 3D terrain & live hillshade
+
+**Height data** (`docs/TERRAIN3D.md` viewer contract). When `api/settings`
+reports `heights: true`, each world publishes 16-bit greyscale PNG tiles at
+`tiles/{world}/{lod}/{tx}_{tz}.h.png` where `v = height − min_y + 1` and 0 means
+no data. `png16.worker.ts` decodes them off-thread (canvas is 8-bit, so the
+worker parses IHDR/IDAT, inflates with `DecompressionStream('deflate')`,
+unfilters with bpp = 2 including Paeth, and emits big-endian `Uint16Array`;
+8-bit inputs are scaled ×257). `HeightField` keeps the full 512² samples for a
+one-time **R16UI** GPU upload (NEAREST; shaders do manual bilinear via
+`texelFetch`) plus a 64² CPU downsample for bilinear `sample()` used by the
+camera, marker placement and occlusion tests. While a tile loads, the nearest
+ready ancestor is sampled through a UV-quadrant transform so terrain never
+pops in flat. Mock mode generates procedural height tiles through the exact
+same decode/upload path.
+
+**3D camera** (`camera.ts`). A perspective orbit rig (FOV 50°) replaces the
+orthographic top-down view: eye = target + d·(sinθ·sinφ, cosφ, cosθ·sinφ),
+d derived from zoom so wheel/pinch semantics stay identical. Pitch is a spring
+(k = 90, ζ = 0.72 — deliberate overshoot), yaw a spring for compass resets plus
+exponential inertia for flings. Entering 3D plays a cinematic swing from
+top-down to ~55° pitch, then a slow auto-orbit ramps in over ~2.2 s to ~8°/s;
+any grab catches the orbit and hands its angular velocity to inertia, and it
+never resumes on its own (the dock's Orbit button is the only re-entry).
+`prefers-reduced-motion` skips the swing and orbit entirely. Controls:
+right-drag orbits/tilts, two-finger pinch zooms + twist rotates + vertical drag
+tilts, Q/E turn, R/F (PageUp/PageDown) tilt, the dock compass springs back to
+north. `project()`/`screenToWorld()` (ray-march + bisection against the height
+field) keep picking, popups, search fly-to, markers, labels, widgets, measure,
+waypoints and pulses correct in 3D; `occluded()` dims things behind terrain.
+
+**Terrain rendering** (`renderer.ts`). Per-tile displaced grids (16–256
+segments by lod and frame-time budget) with skirts to hide lod seams, sampled
+from the R16UI height texture in the vertex shader; a shared GLSL chunk does
+manual bilinear + central-difference normals. Distance fog blends into a sky
+gradient drawn behind the mesh; fog range scales with the dock's Atmosphere
+slider. Lighting is Lambert hillshade from the height gradients plus ambient,
+driven by a sun direction. Adaptive quality tracks a frame-time EMA (Auto /
+High / Low in the dock); pixel ratio stays capped at 2 and nothing is dropped
+while dragging.
+
+**Live hillshade & sun** (`sun.ts`, `terrainui.ts`). The same Lambert shading
+is available in 2D as the navbar **Relief** toggle and is always on in 3D. Sun
+azimuth/elevation are dock sliders; "Sync sun with server time" (on by default)
+derives them from the Clock widget's interpolated world ticks — the scene runs
+through a full day/night cycle with a dim moonlit night palette. Manual sliders
+unlock when sync is off.
+
+**Terrain dock** — a permanently visible glass dock (bottom-centre) with the
+north-reset compass and three live groups: *View* (tilt 0–72°, height
+exaggeration 0.5–4×, Orbit, Reset), *Light* (sun azimuth 0–360°, elevation
+4–85°, time sync), *Render* (relief toggle, mesh quality, atmosphere 0.4–2.2).
+Every control applies the instant it moves. In 3D the editor tools are disabled
+with a "Switch to 2D to edit" hint, but picking, popups and search fly-to keep
+working; measure and waypoints render projected onto the terrain.
+
+**Round-2 bug fixes.** (1) The search button now focuses the palette input
+synchronously (plus a rAF re-focus) instead of a 40 ms timeout. (2) `.map` is
+its own stacking context (`z-index: 0`) and modal/search/context-menu/toast/
+tooltip layers sit above everything world-anchored, so dialogs never render
+under map labels. (3) The editor toolbar scrolls horizontally (`.et-scroll`)
+and at ≤1280 px editing pushes the widget stacks below it — no collisions at
+~800 px. (4) "Editing as …" is a high-contrast grass-gradient pill pinned
+outside the scroll region, always visible. (5) Finishing any shape (Enter,
+double-click, circle/rect release) switches to the select tool and selects the
+new marker, so the property sheet opens immediately with the label field
+focused.
+
 ### Data & safety
 
 - Settings/markers/widgets: `api/*` with static-file fallbacks, then mock.
@@ -228,7 +309,8 @@ pin. The right-click context menu offers "Add waypoint here", "Copy coordinates"
 - Layer visibility persists in `localStorage["vibemap.vis"]`; closed widgets in
   `vibemap.closedWidgets`; personal waypoints in `vibemap.waypoints`; the editor
   session in `sessionStorage["vibemap.editor"]`; view state in the URL hash
-  `#world;x;z;zoom` (optionally `;pin=x,z,Name`).
+  `#world;x;z;zoom` (optionally `;pin=x,z,Name` and `;3d=pitch,yaw` in degrees,
+  so a shared link restores the exact 3D viewpoint).
 - Editor ops post to `api/editor/ops` with a Bearer session; only editor-owned
   layers/markers are mutable, parent cycles are rejected and layer removal cascades.
   The mock implements the same contract in memory so the whole flow works offline.

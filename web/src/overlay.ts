@@ -141,13 +141,11 @@ export class MarkerOverlay {
     ctx.clearRect(0, 0, this.width, this.height);
     this.occupancy.clear();
     const s = cam.scale;
-    const minX = cam.cx - this.width / 2 / s - 64 / s;
-    const maxX = cam.cx + this.width / 2 / s + 64 / s;
-    const minZ = cam.cz - this.height / 2 / s - 64 / s;
-    const maxZ = cam.cz + this.height / 2 / s + 64 / s;
+    const gb = cam.groundBounds(80 / s);
+    const minX = gb.minX, maxX = gb.maxX, minZ = gb.minZ, maxZ = gb.maxZ;
     const zoom = cam.zoom;
 
-    this.drawGrid(cam);
+    if (!cam.mode3d) this.drawGrid(cam);
 
     const visible: { m: Marker; c: CachedStyle }[] = [];
     for (const m of this.items) {
@@ -173,9 +171,11 @@ export class MarkerOverlay {
     const labelCandidates = visible.filter(v => v.m.label).sort((a, b) => b.c.z - a.c.z);
     for (const { m, c } of labelCandidates) {
       const p = m.type === 'point' ? m.pos! : c.centroid;
-      const sx = cam.worldToScreenX(p.x), sy = cam.worldToScreenY(p.z);
-      if (sx < -80 || sx > this.width + 80 || sy < -40 || sy > this.height + 40) continue;
+      const pr = cam.project(p.x, p.z);
+      const sx = pr.x, sy = pr.y;
+      if (pr.depth < 0 || sx < -80 || sx > this.width + 80 || sy < -40 || sy > this.height + 40) continue;
       if (m.type !== 'point' && s > 3) continue; // shape labels only when zoomed out
+      if (cam.occluded(p.x, p.z)) continue;
       const text = m.label!;
       let tw = this.labelWidths.get(text);
       if (tw === undefined) { tw = ctx.measureText(text).width; this.labelWidths.set(text, tw); }
@@ -194,8 +194,9 @@ export class MarkerOverlay {
 
     // Spawn crosshair.
     if (this.spawn) {
-      const sx = cam.worldToScreenX(this.spawn.x), sy = cam.worldToScreenY(this.spawn.z);
-      if (sx > -20 && sx < this.width + 20 && sy > -20 && sy < this.height + 20) {
+      const pr = cam.project(this.spawn.x, this.spawn.z);
+      const sx = pr.x, sy = pr.y;
+      if (pr.depth > 0 && sx > -20 && sx < this.width + 20 && sy > -20 && sy < this.height + 20) {
         ctx.strokeStyle = this.palette.spawn;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
@@ -235,23 +236,59 @@ export class MarkerOverlay {
   private drawShape(m: Marker, c: CachedStyle, cam: Camera): void {
     const ctx = this.ctx;
     const s = cam.scale;
-    const X = (x: number) => cam.worldToScreenX(x);
-    const Y = (z: number) => cam.worldToScreenY(z);
     const hovered = m.id === this.hoverId;
+    // In 3D, long edges are subdivided so they hug the terrain silhouette.
+    const line = (a: Pos, b: Pos, move: boolean) => {
+      if (!cam.mode3d) {
+        const p = cam.project(b.x, b.z);
+        if (move) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+        return;
+      }
+      const len = Math.hypot(b.x - a.x, b.z - a.z);
+      const n = clamp(Math.ceil(len * s / 22), 1, 48);
+      for (let i = 1; i <= n; i++) {
+        const t = i / n;
+        const p = cam.project(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t);
+        if (move && i === 1) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+      }
+    };
+    const ring = (pts: Pos[]) => {
+      if (!pts.length) return;
+      const p0 = cam.project(pts[0].x, pts[0].z);
+      ctx.moveTo(p0.x, p0.y);
+      for (let i = 1; i < pts.length; i++) line(pts[i - 1], pts[i], false);
+      line(pts[pts.length - 1], pts[0], false);
+      ctx.closePath();
+    };
     ctx.beginPath();
     if (m.type === 'polygon' && m.points) {
-      m.points.forEach((p, i) => i === 0 ? ctx.moveTo(X(p.x), Y(p.z)) : ctx.lineTo(X(p.x), Y(p.z)));
-      ctx.closePath();
-      if (m.holes) for (const hole of m.holes) {
-        hole.forEach((p, i) => i === 0 ? ctx.moveTo(X(p.x), Y(p.z)) : ctx.lineTo(X(p.x), Y(p.z)));
-        ctx.closePath();
-      }
+      ring(m.points);
+      if (m.holes) for (const hole of m.holes) ring(hole);
     } else if (m.type === 'polyline' && m.points) {
-      m.points.forEach((p, i) => i === 0 ? ctx.moveTo(X(p.x), Y(p.z)) : ctx.lineTo(X(p.x), Y(p.z)));
+      const p0 = cam.project(m.points[0].x, m.points[0].z);
+      ctx.moveTo(p0.x, p0.y);
+      for (let i = 1; i < m.points.length; i++) line(m.points[i - 1], m.points[i], false);
     } else if (m.type === 'circle' && m.center) {
-      ctx.arc(X(m.center.x), Y(m.center.z), Math.max(1, (m.radius ?? 0) * s), 0, Math.PI * 2);
+      const r = m.radius ?? 0;
+      if (cam.mode3d) {
+        const n = 48;
+        for (let i = 0; i <= n; i++) {
+          const a = (i / n) * Math.PI * 2;
+          const p = cam.project(m.center.x + Math.cos(a) * r, m.center.z + Math.sin(a) * r);
+          if (i === 0) ctx.moveTo(p.x, p.y); else ctx.lineTo(p.x, p.y);
+        }
+        ctx.closePath();
+      } else {
+        const p = cam.project(m.center.x, m.center.z);
+        ctx.arc(p.x, p.y, Math.max(1, r * s), 0, Math.PI * 2);
+      }
     } else if (m.type === 'rect' && m.min && m.max) {
-      ctx.rect(X(m.min.x), Y(m.min.z), (m.max.x - m.min.x) * s, (m.max.z - m.min.z) * s);
+      const a = m.min, b = m.max;
+      const corners: Pos[] = [a, { x: b.x, z: a.z }, b, { x: a.x, z: b.z }];
+      const p0 = cam.project(a.x, a.z);
+      ctx.moveTo(p0.x, p0.y);
+      for (let i = 1; i <= 4; i++) line(corners[i - 1], corners[i % 4], false);
+      ctx.closePath();
     } else return;
 
     if (hovered) { ctx.shadowColor = c.stroke ? rgba(c.stroke, 0.9) : 'rgba(255,255,255,0.6)'; ctx.shadowBlur = 14; }
@@ -271,15 +308,20 @@ export class MarkerOverlay {
   private drawPoint(m: Marker, c: CachedStyle, cam: Camera): void {
     if (!m.pos) return;
     const ctx = this.ctx;
-    const sx = cam.worldToScreenX(m.pos.x), sy = cam.worldToScreenY(m.pos.z);
+    const pr = cam.project(m.pos.x, m.pos.z);
+    if (pr.depth < 0) return;
+    const sx = pr.x, sy = pr.y;
+    const dim = cam.occluded(m.pos.x, m.pos.z) ? 0.3 : 1;
     const hovered = m.id === this.hoverId;
     const fill = c.fill ?? parseColor('#6fd44f')!;
     const small = !m.label && (m.icon === 'target' || c.z <= 2);
+    ctx.globalAlpha = dim;
     if (small) {
       ctx.beginPath();
       ctx.arc(sx, sy, hovered ? 4 : 2.4, 0, Math.PI * 2);
       ctx.fillStyle = rgba(fill, hovered ? 1 : 0.85);
       ctx.fill();
+      ctx.globalAlpha = 1;
       return;
     }
     const r = (c.z >= 45 ? 8 : 6.5) + (hovered ? 2 : 0);
@@ -303,12 +345,13 @@ export class MarkerOverlay {
     ctx.strokeStyle = this.palette.glyph;
     for (const p of paths) ctx.stroke(p);
     ctx.restore();
+    ctx.globalAlpha = 1;
   }
 
   hitTest(sx: number, sy: number, cam: Camera): Marker | null {
     const s = cam.scale;
-    const wx = cam.cx + (sx - this.width / 2) / s;
-    const wz = cam.cz + (sy - this.height / 2) / s;
+    const w = cam.screenToWorld(sx, sy);
+    const wx = w.x, wz = w.z;
     const sorted = [...this.items].sort((a, b) => cached(b).z - cached(a).z);
     for (const m of sorted) {
       const c = cached(m);
@@ -317,8 +360,15 @@ export class MarkerOverlay {
       const pad = 12 / s;
       if (wx < bx0 - pad || wx > bx1 + pad || wz < bz0 - pad || wz > bz1 + pad) continue;
       if (m.type === 'point' && m.pos) {
-        const dx = (m.pos.x - wx) * s, dz = (m.pos.z - wz) * s;
-        if (dx * dx + dz * dz <= 11 * 11) return m;
+        if (cam.mode3d) {
+          const pr = cam.project(m.pos.x, m.pos.z);
+          if (pr.depth < 0) continue;
+          const dx = pr.x - sx, dy = pr.y - sy;
+          if (dx * dx + dy * dy <= 11 * 11) return m;
+        } else {
+          const dx = (m.pos.x - wx) * s, dz = (m.pos.z - wz) * s;
+          if (dx * dx + dz * dz <= 11 * 11) return m;
+        }
       } else if (m.type === 'circle' && m.center) {
         const d = Math.hypot(m.center.x - wx, m.center.z - wz);
         const r = m.radius ?? 0;

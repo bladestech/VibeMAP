@@ -62,8 +62,9 @@ export class Popup {
 
   frame(cam: Camera): void {
     if (!this.node || !this.anchor) return;
-    const sx = cam.worldToScreenX(this.anchor.x);
-    const sy = cam.worldToScreenY(this.anchor.z);
+    const pr = cam.project(this.anchor.x, this.anchor.z);
+    const sx = pr.depth < 0 ? cam.width / 2 : pr.x;
+    const sy = pr.depth < 0 ? cam.height / 2 : pr.y;
     const w = this.node.offsetWidth || 264;
     const h = this.node.offsetHeight || 100;
     const x = clamp(sx - w / 2, 10, cam.width - w - 10);

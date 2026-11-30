@@ -117,6 +117,8 @@ export interface WorldInfo {
   dimension: string;
   spawn: [number, number, number];
   tile_bounds?: [number, number, number, number] | null;
+  /** Minimum world Y; height-tile samples are v = height − min_y + 1 (0 = no data). */
+  min_y?: number;
 }
 
 export interface Settings {
@@ -128,6 +130,8 @@ export interface Settings {
   ui?: Record<string, unknown>;
   /** True when the editor API is available on this server. */
   editor?: boolean;
+  /** True when 16-bit height tiles (`*.h.png`) are served for 3D / relief. */
+  heights?: boolean;
 }
 
 export interface Player {

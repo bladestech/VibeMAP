@@ -79,8 +79,7 @@ export class MeasureTool implements GestureInterceptor {
     if (!this.enabled || this.points.length === 0) return;
     const amber = cssVar('--amber') || '#f5a623';
     const diamond = cssVar('--diamond') || '#4fd6e0';
-    const X = (x: number) => cam.worldToScreenX(x);
-    const Y = (z: number) => cam.worldToScreenY(z);
+    const P = (x: number, z: number) => cam.project(x, z);
     const pts = this.points;
     const col = parseColor(amber)!;
     ctx.save();
@@ -88,7 +87,17 @@ export class MeasureTool implements GestureInterceptor {
 
     const path = this.closed ? pts : [...pts, this.cursor];
     ctx.beginPath();
-    path.forEach((p, i) => i === 0 ? ctx.moveTo(X(p.x), Y(p.z)) : ctx.lineTo(X(p.x), Y(p.z)));
+    path.forEach((p, i) => {
+      const q = P(p.x, p.z);
+      if (i === 0) { ctx.moveTo(q.x, q.y); return; }
+      const a = path[i - 1];
+      const n = cam.mode3d ? clamp(Math.ceil(Math.hypot(p.x - a.x, p.z - a.z) * cam.scale / 24), 1, 32) : 1;
+      for (let k = 1; k <= n; k++) {
+        const t = k / n;
+        const m = P(a.x + (p.x - a.x) * t, a.z + (p.z - a.z) * t);
+        ctx.lineTo(m.x, m.y);
+      }
+    });
     if (this.closed) ctx.closePath();
     if (this.closed && pts.length >= 3) {
       ctx.fillStyle = rgba(parseColor(diamond)!, 0.14);
@@ -108,12 +117,13 @@ export class MeasureTool implements GestureInterceptor {
       const a = pts[i], b = pts[(i + 1) % pts.length];
       const len = Math.hypot(b.x - a.x, b.z - a.z);
       if (len < 1) continue;
-      const mx = X((a.x + b.x) / 2), my = Y((a.z + b.z) / 2);
-      this.label(ctx, mx, my, formatLength(len), amber);
+      const m = P((a.x + b.x) / 2, (a.z + b.z) / 2);
+      this.label(ctx, m.x, m.y, formatLength(len), amber);
     }
     // vertices
     for (const p of pts) {
-      ctx.beginPath(); ctx.arc(X(p.x), Y(p.z), 4, 0, Math.PI * 2);
+      const q = P(p.x, p.z);
+      ctx.beginPath(); ctx.arc(q.x, q.y, 4, 0, Math.PI * 2);
       ctx.fillStyle = rgba(col, 1); ctx.fill();
       ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(10,14,12,0.85)'; ctx.stroke();
     }
@@ -123,10 +133,12 @@ export class MeasureTool implements GestureInterceptor {
       const area = ringArea(pts);
       const peri = ringPerimeter(pts, true);
       const c = shapeCentroid({ id: '', layer: '', type: 'polygon', points: pts });
-      this.label(ctx, X(c.x), Y(c.z), `${formatArea(area)} · ${formatLength(peri)}`, diamond, true);
+      const q = P(c.x, c.z);
+      this.label(ctx, q.x, q.y, `${formatArea(area)} · ${formatLength(peri)}`, diamond, true);
     } else {
       const total = ringPerimeter([...pts, this.cursor], false);
-      this.label(ctx, X(this.cursor.x) + 16, Y(this.cursor.z) - 16, `Σ ${formatLength(total)}`, amber, true);
+      const q = P(this.cursor.x, this.cursor.z);
+      this.label(ctx, q.x + 16, q.y - 16, `Σ ${formatLength(total)}`, amber, true);
     }
     ctx.restore();
   }
