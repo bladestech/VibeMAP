@@ -1,0 +1,148 @@
+// Wire types mirroring crates/vibemap-markers and crates/vibemap-web (snake_case JSON).
+
+export interface Pos { x: number; z: number }
+export type Color = string;
+
+export interface Style {
+  stroke?: Color | null;
+  stroke_width?: number | null;
+  stroke_opacity?: number | null;
+  fill?: Color | null;
+  fill_opacity?: number | null;
+  z_index?: number;
+  min_zoom?: number | null;
+  max_zoom?: number | null;
+}
+
+export interface Category {
+  id: string;
+  label: string;
+  icon?: string | null;
+  default_visible?: boolean;
+  children?: Category[];
+}
+
+export interface Layer {
+  id: string;
+  label: string;
+  world: string;
+  priority?: number;
+  default_visible?: boolean;
+  categories?: Category[];
+  owner?: string | null;
+}
+
+export type Shape =
+  | { type: 'point'; pos: Pos; icon?: string | null }
+  | { type: 'polygon'; points: Pos[]; holes?: Pos[][] }
+  | { type: 'polyline'; points: Pos[] }
+  | { type: 'circle'; center: Pos; radius: number }
+  | { type: 'rect'; min: Pos; max: Pos };
+
+export interface Marker {
+  id: string;
+  layer: string;
+  category?: string | null;
+  label?: string | null;
+  tooltip?: string | null;
+  popup?: RichText | null;
+  style?: Style;
+  // flattened shape
+  type: Shape['type'];
+  pos?: Pos;
+  icon?: string | null;
+  points?: Pos[];
+  holes?: Pos[][];
+  center?: Pos;
+  radius?: number;
+  min?: Pos;
+  max?: Pos;
+}
+
+export type RichText = Span[];
+export interface Span {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  color?: Color | null;
+  link?: string | null;
+  newline?: boolean;
+}
+
+export type Corner = 'top_left' | 'top_right' | 'bottom_left' | 'bottom_right';
+export type Anchor =
+  | { type: 'screen'; corner: Corner; offset?: [number, number] }
+  | { type: 'world'; world: string; pos: Pos };
+
+export type WeatherState = 'clear' | 'rain' | 'thunder';
+
+export type Component =
+  | { type: 'text'; text: RichText }
+  | { type: 'key_value'; key: string; value: string }
+  | { type: 'progress'; value: number; label?: string | null; color?: Color | null }
+  | { type: 'icon'; icon: string; size?: number | null }
+  | { type: 'clock'; world: string; ticks: number; ticking?: boolean }
+  | { type: 'weather'; world: string; state: WeatherState }
+  | { type: 'list'; items: RichText[] }
+  | { type: 'divider' };
+
+export interface Widget {
+  id: string;
+  title?: string | null;
+  anchor: Anchor;
+  components: Component[];
+  closable?: boolean;
+  owner?: string | null;
+}
+
+export type MarkerOp =
+  | { op: 'upsert_layer'; layer: Layer }
+  | { op: 'remove_layer'; id: string }
+  | { op: 'upsert_marker'; marker: Marker }
+  | { op: 'remove_marker'; layer: string; id: string }
+  | { op: 'set_markers'; layer: string; markers: Marker[] }
+  | { op: 'upsert_widget'; widget: Widget }
+  | { op: 'remove_widget'; id: string }
+  | { op: 'remove_owner'; owner: string };
+
+export interface WorldMarkers { layers: Layer[]; markers: Marker[] }
+export interface Delta { rev: number; world?: string | null; ops: MarkerOp[] }
+
+export interface WorldInfo {
+  name: string;
+  dimension: string;
+  spawn: [number, number, number];
+  tile_bounds?: [number, number, number, number] | null;
+}
+
+export interface Settings {
+  version: string;
+  tile_size: number;
+  max_lod: number;
+  format: string;
+  worlds: WorldInfo[];
+  ui?: Record<string, unknown>;
+}
+
+export interface Player {
+  uuid: string;
+  name: string;
+  world: string;
+  x: number; y: number; z: number;
+  yaw: number;
+  health?: number;
+  armor?: number;
+}
+
+export interface TilesEvent { world: string; tiles: [number, number, number][]; version: number }
+
+export interface LiveHandlers {
+  players?: (players: Player[]) => void;
+  tiles?: (ev: TilesEvent) => void;
+  markers?: (delta: Delta) => void;
+  widgets?: (delta: Delta) => void;
+  resync?: () => void;
+  status?: (status: ConnectionStatus) => void;
+}
+
+export type ConnectionStatus = 'connecting' | 'live' | 'static' | 'mock' | 'offline';

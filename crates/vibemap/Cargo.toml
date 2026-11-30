@@ -28,5 +28,8 @@ tracing-subscriber.workspace = true
 parking_lot.workspace = true
 rustc-hash.workspace = true
 
+flate2.workspace = true
+
 [dev-dependencies]
 flate2.workspace = true
+libdeflater.workspace = true

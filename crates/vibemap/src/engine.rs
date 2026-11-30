@@ -229,8 +229,18 @@ impl Engine {
             }
         }
 
+        let t_render = start.elapsed();
+        let t = Instant::now();
         self.rebuild_pyramid(world, &report.changed);
+        let t_pyramid = t.elapsed();
+        let t = Instant::now();
         state.save().with_context(|| format!("saving render state {}", state.path().display()))?;
+        tracing::info!(
+            render_ms = t_render.as_millis() as u64,
+            pyramid_ms = t_pyramid.as_millis() as u64,
+            state_ms = t.elapsed().as_millis() as u64,
+            "pass phases"
+        );
         report.elapsed = start.elapsed();
         Ok(report)
     }

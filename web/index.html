@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="color-scheme" content="dark light" />
+  <meta name="description" content="VibeMAP — a live, springy top-down map for your Minecraft server." />
+  <title>VibeMAP</title>
+  <script>
+    // Apply theme before first paint to avoid a flash.
+    try {
+      var m = localStorage.getItem('vibemap.theme') || 'system';
+      var dark = m === 'dark' || (m !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+      document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    } catch (e) { document.documentElement.dataset.theme = 'dark'; }
+  </script>
+</head>
+<body>
+  <div id="app"></div>
+  <noscript><p style="padding:2rem;font-family:sans-serif">VibeMAP needs JavaScript to render the map.</p></noscript>
+  <script type="module" src="/src/main.ts"></script>
+</body>
+</html>

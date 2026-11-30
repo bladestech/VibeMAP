@@ -1,0 +1,181 @@
+import type { Camera } from './camera';
+import { clamp } from './util';
+
+export interface InputCallbacks {
+  click(sx: number, sy: number): void;
+  hover(sx: number, sy: number): void;
+  hoverEnd(): void;
+  home(): void;
+  escape(): void;
+  interact(): void;
+}
+
+interface PointerRec { x: number; y: number; t: number }
+
+/** Pointer / wheel / keyboard input → camera. Native-feeling pan, pinch and zoom. */
+export class Input {
+  private pointers = new Map<number, PointerRec>();
+  private dragging = false;
+  private moved = 0;
+  private downAt = 0;
+  private lastX = 0; private lastY = 0; private lastT = 0;
+  private velX = 0; private velY = 0;
+  private pinchDist = 0;
+  private pinchMidX = 0; private pinchMidY = 0;
+  private el: HTMLElement;
+  private cam: Camera;
+  private cb: InputCallbacks;
+
+  constructor(el: HTMLElement, cam: Camera, cb: InputCallbacks) {
+    this.el = el; this.cam = cam; this.cb = cb;
+    el.style.touchAction = 'none';
+    el.addEventListener('pointerdown', this.onDown);
+    el.addEventListener('pointermove', this.onMove);
+    el.addEventListener('pointerup', this.onUp);
+    el.addEventListener('pointercancel', this.onUp);
+    el.addEventListener('pointerleave', this.onLeave);
+    el.addEventListener('wheel', this.onWheel, { passive: false });
+    el.addEventListener('dblclick', this.onDbl);
+    window.addEventListener('keydown', this.onKey);
+  }
+
+  dispose(): void {
+    const el = this.el;
+    el.removeEventListener('pointerdown', this.onDown);
+    el.removeEventListener('pointermove', this.onMove);
+    el.removeEventListener('pointerup', this.onUp);
+    el.removeEventListener('pointercancel', this.onUp);
+    el.removeEventListener('pointerleave', this.onLeave);
+    el.removeEventListener('wheel', this.onWheel);
+    el.removeEventListener('dblclick', this.onDbl);
+    window.removeEventListener('keydown', this.onKey);
+  }
+
+  private local(e: PointerEvent | MouseEvent): { x: number; y: number } {
+    const r = this.el.getBoundingClientRect();
+    return { x: e.clientX - r.left, y: e.clientY - r.top };
+  }
+
+  private onDown = (e: PointerEvent): void => {
+    if (e.button !== 0 && e.pointerType === 'mouse') return;
+    this.el.setPointerCapture(e.pointerId);
+    const p = this.local(e);
+    this.pointers.set(e.pointerId, { x: p.x, y: p.y, t: performance.now() });
+    this.cb.interact();
+    if (this.pointers.size === 1) {
+      this.dragging = true;
+      this.moved = 0;
+      this.downAt = performance.now();
+      this.lastX = p.x; this.lastY = p.y; this.lastT = performance.now();
+      this.velX = 0; this.velY = 0;
+      this.cam.stopMotion();
+      this.el.classList.add('grabbing');
+    } else if (this.pointers.size === 2) {
+      const [a, b] = [...this.pointers.values()];
+      this.pinchDist = Math.hypot(a.x - b.x, a.y - b.y);
+      this.pinchMidX = (a.x + b.x) / 2; this.pinchMidY = (a.y + b.y) / 2;
+      this.dragging = false;
+    }
+  };
+
+  private onMove = (e: PointerEvent): void => {
+    const p = this.local(e);
+    const rec = this.pointers.get(e.pointerId);
+    if (!rec) {
+      if (e.pointerType === 'mouse') this.cb.hover(p.x, p.y);
+      return;
+    }
+    rec.x = p.x; rec.y = p.y;
+    if (this.pointers.size === 2) {
+      const [a, b] = [...this.pointers.values()];
+      const dist = Math.hypot(a.x - b.x, a.y - b.y);
+      const midX = (a.x + b.x) / 2, midY = (a.y + b.y) / 2;
+      if (this.pinchDist > 0 && dist > 0) {
+        this.cam.panBy(midX - this.pinchMidX, midY - this.pinchMidY);
+        this.cam.zoomImmediate(Math.log2(dist / this.pinchDist), midX, midY);
+      }
+      this.pinchDist = dist;
+      this.pinchMidX = midX; this.pinchMidY = midY;
+      this.moved = 100;
+      return;
+    }
+    if (!this.dragging) return;
+    const now = performance.now();
+    const dx = p.x - this.lastX, dy = p.y - this.lastY;
+    const dt = Math.max(1, now - this.lastT) / 1000;
+    this.cam.panBy(dx, dy);
+    this.moved += Math.abs(dx) + Math.abs(dy);
+    const instX = dx / dt, instY = dy / dt;
+    this.velX = this.velX * 0.72 + instX * 0.28;
+    this.velY = this.velY * 0.72 + instY * 0.28;
+    this.lastX = p.x; this.lastY = p.y; this.lastT = now;
+  };
+
+  private onUp = (e: PointerEvent): void => {
+    const rec = this.pointers.get(e.pointerId);
+    if (!rec) return;
+    this.pointers.delete(e.pointerId);
+    try { this.el.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+    if (this.pointers.size === 1) {
+      // Pinch → single-finger drag continuation.
+      const [rest] = [...this.pointers.values()];
+      this.dragging = true;
+      this.lastX = rest.x; this.lastY = rest.y; this.lastT = performance.now();
+      this.velX = 0; this.velY = 0;
+      this.pinchDist = 0;
+      return;
+    }
+    if (this.pointers.size > 0) return;
+    this.el.classList.remove('grabbing');
+    const wasDrag = this.dragging;
+    this.dragging = false;
+    this.pinchDist = 0;
+    if (!wasDrag) return;
+    const p = this.local(e);
+    const dt = performance.now() - this.downAt;
+    if (this.moved < 6 && dt < 500) {
+      this.cb.click(p.x, p.y);
+    } else {
+      const stale = performance.now() - this.lastT > 90;
+      if (!stale) this.cam.fling(this.velX, this.velY);
+    }
+  };
+
+  private onLeave = (): void => { this.cb.hoverEnd(); };
+
+  private onWheel = (e: WheelEvent): void => {
+    e.preventDefault();
+    this.cb.interact();
+    const p = this.local(e);
+    let dy = e.deltaY;
+    if (e.deltaMode === 1) dy *= 16;
+    else if (e.deltaMode === 2) dy *= this.cam.height;
+    const factor = e.ctrlKey ? 0.011 : 0.0032;
+    const dz = clamp(-dy * factor, -1.4, 1.4);
+    this.cam.zoomBy(dz, p.x, p.y);
+  };
+
+  private onDbl = (e: MouseEvent): void => {
+    e.preventDefault();
+    const p = this.local(e);
+    this.cam.zoomBy(e.shiftKey ? -1 : 1, p.x, p.y);
+  };
+
+  private onKey = (e: KeyboardEvent): void => {
+    const t = e.target as HTMLElement | null;
+    if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+    const pan = 620;
+    switch (e.key) {
+      case 'ArrowLeft': case 'a': case 'A': this.cam.panImpulse(-pan, 0); break;
+      case 'ArrowRight': case 'd': case 'D': this.cam.panImpulse(pan, 0); break;
+      case 'ArrowUp': case 'w': case 'W': this.cam.panImpulse(0, -pan); break;
+      case 'ArrowDown': case 's': case 'S': this.cam.panImpulse(0, pan); break;
+      case '+': case '=': this.cam.zoomBy(0.5); break;
+      case '-': case '_': this.cam.zoomBy(-0.5); break;
+      case 'Home': this.cb.home(); break;
+      case 'Escape': this.cb.escape(); break;
+      default: return;
+    }
+    e.preventDefault();
+  };
+}

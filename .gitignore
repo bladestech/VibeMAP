@@ -13,3 +13,6 @@
 .vscode
 /bench/server
 /plugin/natives
+/web/shots
+/.claude
+/target-*
