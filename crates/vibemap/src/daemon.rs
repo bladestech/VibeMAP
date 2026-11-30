@@ -26,6 +26,7 @@ use vibemap_markers::{MarkerOp, MarkerStore};
 use vibemap_palette::Palette;
 use vibemap_render::encode::Format;
 use vibemap_render::{RenderOptions, TILE_SIZE};
+use vibemap_web::editor::now_secs;
 use vibemap_web::static_export::{write_all, write_players};
 use vibemap_web::{AppState, LiveEvent, Player, Settings, WebConfig, WorldInfo, serve};
 
@@ -42,7 +43,8 @@ const REGION_BLOCKS: f64 = 512.0;
 /// Messages read from stdin by the reader task.
 #[derive(Debug)]
 enum Inbound {
-    Msg(PluginMsg),
+    /// Boxed: a `hello` is large, and the other variants are small.
+    Msg(Box<PluginMsg>),
     Bad(String),
     Eof,
 }
@@ -263,10 +265,14 @@ struct Ctx {
     out: mpsc::UnboundedSender<DaemonMsg>,
     shared: Arc<Shared>,
     worlds: HashSet<String>,
+    /// Whether the web server, and so the editor API, runs in this process.
+    serve_web: bool,
+    /// Base of editor login links: web.public-url when set, else the ready URL.
+    link_base: String,
 }
 
 impl Ctx {
-    fn handle(&self, msg: PluginMsg, dirty: &mut bool) -> Flow {
+    fn handle(&self, msg: PluginMsg) -> Flow {
         match msg {
             PluginMsg::Hello { .. } => plugin_log(&self.out, "warn", "duplicate hello ignored".to_owned()),
             PluginMsg::Dirty { world, chunks } => {
@@ -288,7 +294,7 @@ impl Ctx {
             PluginMsg::WorldInfo { world, time, weather } => {
                 tracing::trace!(world = %world, time, ?weather, "world info");
             }
-            PluginMsg::Markers { ops } => self.apply_markers(ops, dirty),
+            PluginMsg::Markers { ops } => self.apply_markers(ops),
             PluginMsg::Command { id, cmd, args } => self.command(id, cmd, &args),
             PluginMsg::Shutdown => return Flow::Shutdown,
         }
@@ -306,13 +312,13 @@ impl Ctx {
         self.app.publish(LiveEvent::Players(players));
     }
 
-    fn apply_markers(&self, ops: Vec<MarkerOp>, dirty: &mut bool) {
+    fn apply_markers(&self, ops: Vec<MarkerOp>) {
         let (deltas, errors) = self.app.markers.write().apply(ops);
         for e in errors {
             plugin_log(&self.out, "warn", format!("marker op rejected: {e}"));
         }
         if !deltas.is_empty() {
-            *dirty = true;
+            self.app.mark_markers_dirty();
         }
         for delta in deltas {
             if delta.world.is_some() {
@@ -336,6 +342,7 @@ impl Ctx {
                 Ok("resumed".to_owned())
             }
             CommandKind::Status => Ok(self.status_json()),
+            CommandKind::EditorLink => self.editor_link(args),
         };
         let (ok, message) = match result {
             Ok(m) => (true, m),
@@ -365,6 +372,23 @@ impl Ctx {
         Ok(format!("queued {count} regions"))
     }
 
+    /// Creates a one-time editor login token and returns the URL that carries it in the fragment.
+    fn editor_link(&self, args: &Value) -> Result<String, String> {
+        if !self.serve_web {
+            return Err("the editor needs web mode server or both".to_owned());
+        }
+        let player = args
+            .get("player")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .ok_or("missing args.player")?;
+        let uuid = args.get("uuid").and_then(Value::as_str).unwrap_or("unknown");
+        let token = self.app.editor.issue_token(player, now_secs());
+        tracing::info!(player, uuid, "editor login link issued");
+        Ok(editor_url(&self.link_base, &token))
+    }
+
     fn status_json(&self) -> String {
         let st = self.shared.status.lock();
         json!({
@@ -376,6 +400,19 @@ impl Ctx {
         })
         .to_string()
     }
+}
+
+/// Base for editor links: the configured public URL without any fragment, or the ready URL.
+fn link_base(public_url: Option<&str>, ready: &str) -> String {
+    match public_url.map(str::trim).filter(|u| !u.is_empty()) {
+        Some(url) => url.split('#').next().unwrap_or(url).to_owned(),
+        None => ready.to_owned(),
+    }
+}
+
+/// The login URL. The token sits in the fragment, which browsers never send to the server.
+fn editor_url(base: &str, token: &str) -> String {
+    format!("{base}#editor={token}")
 }
 
 /// Regions intersecting the square of half-side `radius` (blocks) around (x, z).
@@ -402,7 +439,7 @@ async fn read_input(tx: mpsc::UnboundedSender<Inbound>) {
                     continue;
                 }
                 let msg = match serde_json::from_str::<PluginMsg>(&line) {
-                    Ok(m) => Inbound::Msg(m),
+                    Ok(m) => Inbound::Msg(Box::new(m)),
                     Err(e) => Inbound::Bad(format!("{e} (line starts: {})", line.chars().take(80).collect::<String>())),
                 };
                 if tx.send(msg).is_err() {
@@ -486,6 +523,18 @@ fn load_markers(path: &Path) -> MarkerStore {
     }
 }
 
+/// Saves markers.json and, in static mode, the static export. A failed save marks the store dirty
+/// again so that the next tick retries.
+async fn save_markers(app: &Arc<AppState>, path: &Path, serve_static: bool, out: &mpsc::UnboundedSender<DaemonMsg>) {
+    if let Err(e) = app.markers.read().save(path) {
+        app.mark_markers_dirty();
+        plugin_log(out, "error", format!("saving markers failed: {e}"));
+    }
+    if serve_static && let Err(e) = write_static(app.clone()).await {
+        plugin_log(out, "error", format!("static export failed: {e}"));
+    }
+}
+
 async fn write_static(app: Arc<AppState>) -> Result<(), String> {
     match tokio::task::spawn_blocking(move || write_all(&app)).await {
         Ok(Ok(())) => Ok(()),
@@ -501,7 +550,10 @@ pub async fn run() -> anyhow::Result<i32> {
     let (out_tx, out_rx) = mpsc::unbounded_channel::<DaemonMsg>();
     let writer = tokio::spawn(write_output(out_rx));
 
-    let Some(Inbound::Msg(PluginMsg::Hello {
+    let Some(Inbound::Msg(first)) = in_rx.recv().await else {
+        return fail(out_tx, writer, 2, "first message must be hello".to_owned()).await;
+    };
+    let PluginMsg::Hello {
         protocol,
         plugin_version,
         out_dir,
@@ -510,7 +562,7 @@ pub async fn run() -> anyhow::Result<i32> {
         worlds,
         ui,
         render_threads,
-    })) = in_rx.recv().await
+    } = *first
     else {
         return fail(out_tx, writer, 2, "first message must be hello".to_owned()).await;
     };
@@ -574,6 +626,7 @@ pub async fn run() -> anyhow::Result<i32> {
         format: "webp".to_owned(),
         worlds: world_infos,
         ui,
+        editor: serve_web,
     };
     let markers_path = out_dir.join("markers.json");
     let app = AppState::new(out_dir.clone(), settings, load_markers(&markers_path));
@@ -635,8 +688,9 @@ pub async fn run() -> anyhow::Result<i32> {
         out: out_tx.clone(),
         shared: shared.clone(),
         worlds: worlds.iter().map(|w| w.name.clone()).collect(),
+        serve_web,
+        link_base: link_base(web.public_url.as_deref(), &url),
     };
-    let mut dirty = false;
     let mut last_save = Instant::now();
     let mut ticks: u64 = 0;
     let mut tick = tokio::time::interval(TICK);
@@ -649,7 +703,7 @@ pub async fn run() -> anyhow::Result<i32> {
                 }
                 Some(Inbound::Bad(err)) => plugin_log(&out_tx, "warn", format!("bad message ignored: {err}")),
                 Some(Inbound::Msg(msg)) => {
-                    if let Flow::Shutdown = ctx.handle(msg, &mut dirty) {
+                    if let Flow::Shutdown = ctx.handle(*msg) {
                         tracing::info!("shutdown requested");
                         break;
                     }
@@ -657,15 +711,9 @@ pub async fn run() -> anyhow::Result<i32> {
             },
             _ = tick.tick() => {
                 ticks += 1;
-                if dirty && last_save.elapsed() >= SAVE_DEBOUNCE {
-                    dirty = false;
+                if last_save.elapsed() >= SAVE_DEBOUNCE && app.take_markers_dirty() {
                     last_save = Instant::now();
-                    if let Err(e) = app.markers.read().save(&markers_path) {
-                        plugin_log(&out_tx, "error", format!("saving markers failed: {e}"));
-                    }
-                    if serve_static && let Err(e) = write_static(app.clone()).await {
-                        plugin_log(&out_tx, "error", format!("static export failed: {e}"));
-                    }
+                    save_markers(&app, &markers_path, serve_static, &out_tx).await;
                 }
                 if serve_static && ticks.is_multiple_of(2) {
                     let app2 = app.clone();
@@ -695,13 +743,8 @@ pub async fn run() -> anyhow::Result<i32> {
     if let Some(task) = web_task {
         let _ = tokio::time::timeout(Duration::from_secs(2), task).await;
     }
-    if dirty {
-        if let Err(e) = app.markers.read().save(&markers_path) {
-            tracing::error!(error = %e, "saving markers failed");
-        }
-        if serve_static {
-            let _ = write_static(app.clone()).await;
-        }
+    if app.take_markers_dirty() {
+        save_markers(&app, &markers_path, serve_static, &out_tx).await;
     }
     drop(out_tx);
     let _ = tokio::time::timeout(Duration::from_secs(1), writer).await;
@@ -714,7 +757,12 @@ mod tests {
 
     #[test]
     fn bind_parsing() {
-        let mk = |bind: &str, port| HelloWeb { bind: bind.to_owned(), port, mode: "server".to_owned() };
+        let mk = |bind: &str, port| HelloWeb {
+            bind: bind.to_owned(),
+            port,
+            mode: "server".to_owned(),
+            public_url: None,
+        };
         assert_eq!(parse_bind(&mk("127.0.0.1", 38100)).unwrap(), "127.0.0.1:38100".parse().unwrap());
         assert_eq!(parse_bind(&mk("::1", 8100)).unwrap(), "[::1]:8100".parse().unwrap());
         assert_eq!(parse_bind(&mk("[::1]", 8100)).unwrap(), "[::1]:8100".parse().unwrap());
@@ -736,6 +784,16 @@ mod tests {
         assert_eq!(set.len(), 16);
         assert!(set.contains(&(-2, -2)) && set.contains(&(1, 1)));
         assert_eq!(radius_regions(10.0, 10.0, 0.0).unwrap(), HashSet::from([(0, 0)]));
+    }
+
+    #[test]
+    fn editor_links_use_public_url_or_ready_url() {
+        assert_eq!(link_base(None, "http://127.0.0.1:8100/"), "http://127.0.0.1:8100/");
+        assert_eq!(link_base(Some("  "), "http://127.0.0.1:8100/"), "http://127.0.0.1:8100/");
+        assert_eq!(link_base(Some("https://map.example.net/"), "http://127.0.0.1:8100/"), "https://map.example.net/");
+        // A fragment in the configured value would hide the token, so it is dropped.
+        assert_eq!(link_base(Some("https://map.example.net/#old"), "x"), "https://map.example.net/");
+        assert_eq!(editor_url("https://map.example.net/", "abc_-"), "https://map.example.net/#editor=abc_-");
     }
 
     #[test]

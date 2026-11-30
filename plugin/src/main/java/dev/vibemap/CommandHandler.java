@@ -12,13 +12,16 @@ import io.papermc.paper.command.brigadier.Commands;
 import java.util.concurrent.CompletableFuture;
 
 /**
- * Brigadier tree for {@code /vibemap}. Every subcommand needs the {@code vibemap.admin} permission.
- * Logic lives in {@link VibeMapPlugin}; this class only declares syntax and tab completion.
+ * Brigadier tree for {@code /vibemap}. Admin subcommands need {@code vibemap.admin}. {@code editor}
+ * needs {@code vibemap.editor} and is open to players only. Logic lives in {@link VibeMapPlugin};
+ * this class only declares syntax, permissions and tab completion.
  */
 final class CommandHandler {
 
-    /** Permission required for every subcommand. */
+    /** Permission required for the admin subcommands. */
     static final String PERMISSION = "vibemap.admin";
+    /** Permission required for {@code /vibemap editor}. */
+    static final String EDITOR_PERMISSION = "vibemap.editor";
 
     private final VibeMapPlugin plugin;
 
@@ -29,13 +32,14 @@ final class CommandHandler {
     /** @return a fresh command tree for this registration pass */
     LiteralCommandNode<CommandSourceStack> build() {
         return Commands.literal("vibemap")
-                .requires(src -> src.getSender().hasPermission(PERMISSION))
+                // The root is visible to anyone with either permission; each subcommand checks its own.
+                .requires(src -> isAdmin(src) || canEdit(src))
                 .executes(ctx -> {
                     ctx.getSource().getSender().sendMessage(
-                            "/vibemap render <world> [radius] | status | pause | resume | reload");
+                            "/vibemap render <world> [radius] | status | pause | resume | reload | editor");
                     return Command.SINGLE_SUCCESS;
                 })
-                .then(Commands.literal("render")
+                .then(Commands.literal("render").requires(this::isAdmin)
                         .then(Commands.argument("world", StringArgumentType.word())
                                 .suggests(this::suggestWorlds)
                                 .executes(ctx -> {
@@ -50,23 +54,35 @@ final class CommandHandler {
                                                     IntegerArgumentType.getInteger(ctx, "radius"));
                                             return Command.SINGLE_SUCCESS;
                                         }))))
-                .then(Commands.literal("status").executes(ctx -> {
+                .then(Commands.literal("status").requires(this::isAdmin).executes(ctx -> {
                     plugin.commandStatus(ctx.getSource().getSender());
                     return Command.SINGLE_SUCCESS;
                 }))
-                .then(Commands.literal("pause").executes(ctx -> {
+                .then(Commands.literal("pause").requires(this::isAdmin).executes(ctx -> {
                     plugin.commandPause(ctx.getSource().getSender());
                     return Command.SINGLE_SUCCESS;
                 }))
-                .then(Commands.literal("resume").executes(ctx -> {
+                .then(Commands.literal("resume").requires(this::isAdmin).executes(ctx -> {
                     plugin.commandResume(ctx.getSource().getSender());
                     return Command.SINGLE_SUCCESS;
                 }))
-                .then(Commands.literal("reload").executes(ctx -> {
+                .then(Commands.literal("reload").requires(this::isAdmin).executes(ctx -> {
                     plugin.commandReload(ctx.getSource().getSender());
                     return Command.SINGLE_SUCCESS;
                 }))
+                .then(Commands.literal("editor").requires(this::canEdit).executes(ctx -> {
+                    plugin.commandEditor(ctx.getSource().getSender());
+                    return Command.SINGLE_SUCCESS;
+                }))
                 .build();
+    }
+
+    private boolean isAdmin(CommandSourceStack src) {
+        return src.getSender().hasPermission(PERMISSION);
+    }
+
+    private boolean canEdit(CommandSourceStack src) {
+        return src.getSender().hasPermission(EDITOR_PERMISSION);
     }
 
     private CompletableFuture<Suggestions> suggestWorlds(CommandContext<CommandSourceStack> ctx,

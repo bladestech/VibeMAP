@@ -25,11 +25,13 @@ import org.bukkit.configuration.file.FileConfiguration;
  * @param uiTitle         title shown in the UI
  * @param defaultWorld    world shown first, or empty
  * @param binaryOverride  development path to a daemon binary, or empty
+ * @param publicUrl       public base URL for editor links (web.public-url), or empty
  */
 public record Settings(
         String bind, int port, String mode, Object worlds, String outDir, int renderThreads, int maxLod,
         String format, boolean downloadClient, boolean hideInvisible, boolean hideSpectators,
-        boolean clockWidget, boolean weatherWidget, String uiTitle, String defaultWorld, String binaryOverride) {
+        boolean clockWidget, boolean weatherWidget, String uiTitle, String defaultWorld, String binaryOverride,
+        String publicUrl) {
 
     /**
      * Reads the settings, applying defaults for missing keys.
@@ -59,7 +61,8 @@ public record Settings(
                 c.getBoolean("widgets.weather", true),
                 c.getString("ui.title", "VibeMAP"),
                 c.getString("ui.default-world", ""),
-                c.getString("daemon.binary-override", ""));
+                c.getString("daemon.binary-override", ""),
+                c.getString("web.public-url", "").trim());
     }
 
     /** @return the free-form UI options sent in {@code hello} */

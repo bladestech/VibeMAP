@@ -68,7 +68,16 @@ pub struct Layer {
     /// Plugin that owns the layer (for cleanup when it disables).
     #[serde(default)]
     pub owner: Option<String>,
+    /// Parent layer in the same world (nested layers). Removing a parent removes its subtree.
+    #[serde(default)]
+    pub parent: Option<Id>,
+    /// Layers created through the web editor are editable there; plugin layers are read-only.
+    #[serde(default)]
+    pub editable: bool,
 }
+
+/// Owner stamped on every layer created through the web editor (`apply_editor`).
+pub const EDITOR_OWNER: &str = "editor";
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -418,6 +427,9 @@ fn check_layer(layer: &Layer) -> Check {
     if let Some(owner) = &layer.owner {
         check_id(owner, "owner")?;
     }
+    if let Some(parent) = &layer.parent {
+        check_id(parent, "parent layer")?;
+    }
     check_categories(&layer.categories)
 }
 
@@ -507,6 +519,7 @@ impl MarkerStore {
         if self.layers.get(&layer.id).is_some_and(|old| old.world != layer.world) {
             return Err(invalid(format!("layer {:?} cannot move to another world", layer.id)));
         }
+        self.check_parent(&layer)?;
         // Markers whose category disappears from the tree fall back to the layer root.
         let mut cleared = Vec::new();
         if let Some(markers) = self.markers.get_mut(&layer.id) {
@@ -526,10 +539,65 @@ impl MarkerStore {
         Ok(())
     }
 
+    /// Parent must exist in the same world and must not make the layer its own ancestor.
+    fn check_parent(&self, layer: &Layer) -> Check {
+        let Some(parent) = layer.parent.as_deref() else { return Ok(()) };
+        if parent == layer.id.as_str() {
+            return Err(invalid(format!("layer {:?} cannot be its own parent", layer.id)));
+        }
+        let Some(p) = self.layers.get(parent) else {
+            return Err(invalid(format!("parent layer {parent:?} does not exist")));
+        };
+        if p.world != layer.world {
+            return Err(invalid(format!("parent layer {parent:?} is in another world")));
+        }
+        // Walk up from the parent. Meeting this layer again would close a cycle. The step bound
+        // keeps the walk finite even if the stored links were already cyclic.
+        let mut cur = Some(parent);
+        let mut steps = 0;
+        while let Some(id) = cur {
+            if id == layer.id.as_str() {
+                return Err(invalid(format!("parent {parent:?} would create a cycle")));
+            }
+            steps += 1;
+            if steps > self.layers.len() {
+                break;
+            }
+            cur = self.layers.get(id).and_then(|l| l.parent.as_deref());
+        }
+        Ok(())
+    }
+
+    /// Ids of `root` and all its descendants, deepest first, so removing in this order always
+    /// removes children before their parent.
+    fn subtree_ids(&self, root: &str) -> Vec<Id> {
+        let mut seen: FxHashSet<String> = FxHashSet::default();
+        seen.insert(root.to_owned());
+        let mut order = vec![root.to_owned()];
+        let mut next = 0;
+        while next < order.len() {
+            let parent = order[next].clone();
+            next += 1;
+            for layer in self.layers.values() {
+                if layer.parent.as_deref() == Some(parent.as_str()) && seen.insert(layer.id.clone()) {
+                    order.push(layer.id.clone());
+                }
+            }
+        }
+        order.reverse();
+        order
+    }
+
+    /// Removes a layer, its markers and all its descendants (each gets its own `RemoveLayer`).
     fn remove_layer(&mut self, id: &str, out: &mut Pending) {
-        if let Some(layer) = self.layers.remove(id) {
-            self.markers.remove(id);
-            out.push((Some(layer.world), MarkerOp::RemoveLayer { id: layer.id }));
+        if !self.layers.contains_key(id) {
+            return;
+        }
+        for gone in self.subtree_ids(id) {
+            self.markers.remove(&gone);
+            if let Some(layer) = self.layers.remove(&gone) {
+                out.push((Some(layer.world), MarkerOp::RemoveLayer { id: layer.id }));
+            }
         }
     }
 
@@ -623,8 +691,32 @@ impl MarkerStore {
                 errors.push(e);
             }
         }
+        (self.finish(pending), errors)
+    }
+
+    /// Applies ops from the web editor: the same validation as [`apply`](Self::apply) plus the
+    /// editor rules. Only layers with `owner == "editor"` (and `editable`) can be changed. Saved
+    /// layers are stamped `owner = "editor"` and `editable = true`. Widget ops and `remove_owner`
+    /// are rejected. Errors carry the index of the op they belong to.
+    pub fn apply_editor(&mut self, ops: Vec<MarkerOp>) -> (Vec<Delta>, Vec<(usize, MarkerError)>) {
+        let mut pending: Pending = Vec::with_capacity(ops.len());
+        let mut errors = Vec::new();
+        for (index, op) in ops.into_iter().enumerate() {
+            let result = match self.editor_gate(op) {
+                Ok(op) => self.apply_one(op, &mut pending),
+                Err(e) => Err(e),
+            };
+            if let Err(e) = result {
+                errors.push((index, e));
+            }
+        }
+        (self.finish(pending), errors)
+    }
+
+    /// Bumps the revision and groups the collected changes per world (widgets: world None).
+    fn finish(&mut self, pending: Pending) -> Vec<Delta> {
         if pending.is_empty() {
-            return (Vec::new(), errors);
+            return Vec::new();
         }
         self.rev += 1;
         let mut groups: BTreeMap<Option<String>, Vec<MarkerOp>> = BTreeMap::new();
@@ -632,13 +724,72 @@ impl MarkerStore {
             groups.entry(world).or_default().push(op);
         }
         let rev = self.rev;
-        let deltas = groups.into_iter().map(|(world, ops)| Delta { rev, world, ops }).collect();
-        (deltas, errors)
+        groups.into_iter().map(|(world, ops)| Delta { rev, world, ops }).collect()
+    }
+
+    fn is_editor_layer(layer: &Layer) -> bool {
+        layer.owner.as_deref() == Some(EDITOR_OWNER) && layer.editable
+    }
+
+    /// The layer if the editor may change it. Unknown layers keep their usual error.
+    fn editor_layer(&self, id: &str) -> Result<&Layer, MarkerError> {
+        match self.layers.get(id) {
+            None => Err(MarkerError::UnknownLayer(id.to_owned())),
+            Some(layer) if Self::is_editor_layer(layer) => Ok(layer),
+            Some(_) => Err(invalid(format!("layer {id:?} is read-only in the editor"))),
+        }
+    }
+
+    /// Enforces the editor rules on one op, rewriting layer upserts to editor ownership.
+    fn editor_gate(&self, op: MarkerOp) -> Result<MarkerOp, MarkerError> {
+        match op {
+            MarkerOp::UpsertLayer { mut layer } => {
+                if self.layers.get(&layer.id).is_some_and(|old| !Self::is_editor_layer(old)) {
+                    return Err(invalid(format!("layer {:?} is not an editor layer", layer.id)));
+                }
+                layer.owner = Some(EDITOR_OWNER.to_owned());
+                layer.editable = true;
+                Ok(MarkerOp::UpsertLayer { layer })
+            }
+            MarkerOp::RemoveLayer { id } => {
+                for gone in self.subtree_ids(&id) {
+                    self.editor_layer(&gone).map_err(|e| match e {
+                        MarkerError::Invalid(_) if gone != id => invalid(format!(
+                            "cannot remove {id:?}: descendant {gone:?} is not an editor layer"
+                        )),
+                        other => other,
+                    })?;
+                }
+                Ok(MarkerOp::RemoveLayer { id })
+            }
+            MarkerOp::UpsertMarker { marker } => {
+                self.editor_layer(&marker.layer)?;
+                Ok(MarkerOp::UpsertMarker { marker })
+            }
+            MarkerOp::RemoveMarker { layer, id } => {
+                self.editor_layer(&layer)?;
+                Ok(MarkerOp::RemoveMarker { layer, id })
+            }
+            MarkerOp::SetMarkers { layer, markers } => {
+                self.editor_layer(&layer)?;
+                Ok(MarkerOp::SetMarkers { layer, markers })
+            }
+            MarkerOp::UpsertWidget { .. } | MarkerOp::RemoveWidget { .. } => {
+                Err(invalid("widgets cannot be changed in the editor"))
+            }
+            MarkerOp::RemoveOwner { .. } => Err(invalid("remove_owner is not allowed in the editor")),
+        }
     }
 
     pub fn world_snapshot(&self, world: &str) -> WorldMarkers {
-        let mut layers: Vec<Layer> = self.layers.values().filter(|l| l.world == world).cloned().collect();
-        layers.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.id.cmp(&b.id)));
+        // Priority desc, then id, with every layer placed after its ancestors.
+        let mut base: Vec<&Layer> = self.layers.values().filter(|l| l.world == world).collect();
+        base.sort_by(|a, b| b.priority.cmp(&a.priority).then_with(|| a.id.cmp(&b.id)));
+        let mut placed: FxHashSet<&str> = FxHashSet::default();
+        let mut layers: Vec<Layer> = Vec::with_capacity(base.len());
+        for layer in base {
+            self.place_layer(layer, &mut placed, &mut layers);
+        }
         let mut markers: Vec<Marker> = layers
             .iter()
             .filter_map(|l| self.markers.get(&l.id))
@@ -653,6 +804,34 @@ impl MarkerStore {
         WorldMarkers { layers, markers }
     }
 
+    /// Appends `layer` to `out` after its ancestors. `placed` also stops the recursion on cycles.
+    fn place_layer<'a>(&'a self, layer: &'a Layer, placed: &mut FxHashSet<&'a str>, out: &mut Vec<Layer>) {
+        if !placed.insert(layer.id.as_str()) {
+            return;
+        }
+        if let Some(parent) = layer.parent.as_deref().and_then(|p| self.layers.get(p))
+            && parent.world == layer.world
+        {
+            self.place_layer(parent, placed, out);
+        }
+        out.push(layer.clone());
+    }
+
+    /// Drops parent links that dangle, cross worlds or close a cycle (only possible in hand-edited
+    /// files). Each layer is checked against the links as they stand after earlier repairs.
+    fn repair_parents(&mut self) {
+        let ids: Vec<Id> = self.layers.keys().cloned().collect();
+        for id in ids {
+            let Some(layer) = self.layers.get(&id).cloned() else { continue };
+            if layer.parent.is_some()
+                && self.check_parent(&layer).is_err()
+                && let Some(l) = self.layers.get_mut(&id)
+            {
+                l.parent = None;
+            }
+        }
+    }
+
     pub fn widgets(&self) -> Vec<Widget> {
         self.widgets.values().cloned().collect()
     }
@@ -660,7 +839,12 @@ impl MarkerStore {
     /// Loads a store; a missing file yields an empty store.
     pub fn load(path: &Path) -> io::Result<Self> {
         match fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+            Ok(bytes) => {
+                let mut store: Self =
+                    serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+                store.repair_parents();
+                Ok(store)
+            }
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e),
         }
@@ -716,7 +900,43 @@ mod tests {
             default_visible: true,
             categories: Vec::new(),
             owner: None,
+            parent: None,
+            editable: false,
         }
+    }
+
+    /// A plain layer in `world` whose parent is `parent`.
+    fn child_layer(id: &str, world: &str, parent: &str) -> Layer {
+        Layer { parent: Some(parent.into()), ..layer(id, world) }
+    }
+
+    /// Store with a plugin-owned layer "p" (world "w") holding one marker "pm".
+    fn plugin_store() -> MarkerStore {
+        let mut s = MarkerStore::new();
+        let mut p = layer("p", "w");
+        p.owner = Some("plug".into());
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: p });
+        let _ = accepted(&mut s, MarkerOp::UpsertMarker { marker: Marker { layer: "p".into(), ..point("pm", "p") } });
+        s
+    }
+
+    /// Applies editor ops that must all succeed and returns the deltas.
+    fn editor_ok(s: &mut MarkerStore, ops: Vec<MarkerOp>) -> Vec<Delta> {
+        let (deltas, errors) = s.apply_editor(ops);
+        assert!(errors.is_empty(), "unexpected editor errors: {errors:?}");
+        deltas
+    }
+
+    /// Applies one editor op that must be rejected, checks nothing changed, returns the error.
+    fn editor_err(s: &mut MarkerStore, op: MarkerOp) -> MarkerError {
+        let rev = s.rev();
+        let (deltas, mut errors) = s.apply_editor(vec![op]);
+        assert!(deltas.is_empty(), "rejected editor op produced deltas");
+        assert_eq!(s.rev(), rev, "rejected editor op bumped rev");
+        assert_eq!(errors.len(), 1, "expected one error, got {errors:?}");
+        let (index, e) = errors.remove(0);
+        assert_eq!(index, 0);
+        e
     }
 
     /// Layer "l"-style fixture with category tree: towns -> capitals.
@@ -1459,5 +1679,266 @@ mod tests {
         let err = MarkerStore::load(&bad).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::InvalidData);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn layer_json_without_new_fields_loads_with_defaults() {
+        let l: Layer = serde_json::from_value(json!({"id": "l", "label": "L", "world": "w"})).unwrap();
+        assert_eq!(l.parent, None);
+        assert!(!l.editable);
+        let v = serde_json::to_value(&l).unwrap();
+        assert_eq!(v["parent"], json!(null));
+        assert_eq!(v["editable"], json!(false));
+    }
+
+    #[test]
+    fn parent_must_exist_and_share_the_world() {
+        let mut s = MarkerStore::new();
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: layer("p", "w") });
+        assert!(is_invalid(rejected(&mut s, MarkerOp::UpsertLayer { layer: child_layer("c", "w", "missing") })));
+        assert!(is_invalid(rejected(&mut s, MarkerOp::UpsertLayer { layer: child_layer("c", "other", "p") })));
+        assert!(is_invalid(rejected(&mut s, MarkerOp::UpsertLayer { layer: child_layer("c", "w", "c") })));
+        assert!(is_invalid(rejected(&mut s, MarkerOp::UpsertLayer { layer: child_layer("c", "w", "") })));
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: child_layer("c", "w", "p") });
+        assert_eq!(s.world_snapshot("w").layers.len(), 2);
+        assert!(s.world_snapshot("other").layers.is_empty());
+    }
+
+    #[test]
+    fn reparenting_is_allowed_only_when_acyclic() {
+        let mut s = MarkerStore::new();
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: layer("a", "w") });
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: child_layer("b", "w", "a") });
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: child_layer("c", "w", "b") });
+        // Putting a under c or under b would close a loop.
+        assert!(is_invalid(rejected(&mut s, MarkerOp::UpsertLayer { layer: child_layer("a", "w", "c") })));
+        assert!(is_invalid(rejected(&mut s, MarkerOp::UpsertLayer { layer: child_layer("a", "w", "b") })));
+        // Move c to the root first; then a under c is acyclic.
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: layer("c", "w") });
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: child_layer("a", "w", "c") });
+        let snap = s.world_snapshot("w");
+        let parent_of = |id: &str| snap.layers.iter().find(|l| l.id == id).unwrap().parent.clone();
+        assert_eq!(parent_of("a").as_deref(), Some("c"));
+        assert_eq!(parent_of("b").as_deref(), Some("a"));
+        assert_eq!(parent_of("c"), None);
+    }
+
+    #[test]
+    fn removing_a_layer_removes_descendants_and_their_markers() {
+        let mut s = MarkerStore::new();
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: layer("root", "w") });
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: child_layer("mid", "w", "root") });
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: child_layer("leaf", "w", "mid") });
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: layer("other", "w") });
+        let _ = accepted(&mut s, MarkerOp::UpsertMarker { marker: Marker { layer: "leaf".into(), ..point("m", "leaf") } });
+        let _ = accepted(&mut s, MarkerOp::UpsertMarker { marker: Marker { layer: "other".into(), ..point("keep", "other") } });
+
+        let d = accepted(&mut s, MarkerOp::RemoveLayer { id: "root".into() });
+        assert_eq!(d.len(), 1);
+        // Children first, the removed layer last.
+        assert_eq!(
+            d[0].ops,
+            vec![
+                MarkerOp::RemoveLayer { id: "leaf".into() },
+                MarkerOp::RemoveLayer { id: "mid".into() },
+                MarkerOp::RemoveLayer { id: "root".into() },
+            ]
+        );
+        let snap = s.world_snapshot("w");
+        assert_eq!(snap.layers.iter().map(|l| l.id.as_str()).collect::<Vec<_>>(), ["other"]);
+        assert_eq!(ids(&snap.markers), ["keep"]);
+        assert!(!json_of(&s)["markers"].as_object().unwrap().contains_key("leaf"));
+    }
+
+    #[test]
+    fn remove_owner_cascades_into_children_owned_by_others() {
+        let mut s = MarkerStore::new();
+        let mut owned = layer("po", "w");
+        owned.owner = Some("plug".into());
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: owned });
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: child_layer("kid", "w", "po") });
+        let d = accepted(&mut s, MarkerOp::RemoveOwner { owner: "plug".into() });
+        assert_eq!(
+            d[0].ops,
+            vec![MarkerOp::RemoveLayer { id: "kid".into() }, MarkerOp::RemoveLayer { id: "po".into() }]
+        );
+        assert!(s.world_snapshot("w").layers.is_empty());
+    }
+
+    #[test]
+    fn snapshot_lists_parents_before_children() {
+        let mut s = MarkerStore::new();
+        let mut root = layer("root", "w");
+        root.priority = -5;
+        let mut kid = child_layer("kid", "w", "root");
+        kid.priority = 10;
+        let mut grand = child_layer("grand", "w", "kid");
+        grand.priority = 20;
+        let mut other = layer("other", "w");
+        other.priority = 0;
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: root });
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: kid });
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: grand });
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: other });
+        let snap = s.world_snapshot("w");
+        let order: Vec<&str> = snap.layers.iter().map(|l| l.id.as_str()).collect();
+        assert_eq!(order, ["root", "kid", "grand", "other"]);
+    }
+
+    #[test]
+    fn load_drops_dangling_and_cyclic_parent_links() {
+        let dir = temp_dir("repair");
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("markers.json");
+        let doc = json!({
+            "rev": 3,
+            "layers": {
+                "a": {"id": "a", "label": "a", "world": "w", "parent": "b"},
+                "b": {"id": "b", "label": "b", "world": "w", "parent": "a"},
+                "c": {"id": "c", "label": "c", "world": "w", "parent": "nowhere"},
+                "d": {"id": "d", "label": "d", "world": "w", "parent": "a"}
+            },
+            "markers": {},
+            "widgets": {}
+        });
+        fs::write(&path, doc.to_string()).unwrap();
+        let s = MarkerStore::load(&path).unwrap();
+        let snap = s.world_snapshot("w");
+        let parent_of = |id: &str| snap.layers.iter().find(|l| l.id == id).unwrap().parent.clone();
+        // a closes the loop, so it loses its link; b keeps its link to a.
+        assert_eq!(parent_of("a"), None);
+        assert_eq!(parent_of("b").as_deref(), Some("a"));
+        assert_eq!(parent_of("c"), None);
+        assert_eq!(parent_of("d").as_deref(), Some("a"));
+        let pos = |id: &str| snap.layers.iter().position(|l| l.id == id).unwrap();
+        assert!(pos("a") < pos("b") && pos("a") < pos("d"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn editor_creates_and_edits_its_own_layers() {
+        let mut s = MarkerStore::new();
+        let mut l = layer("countries", "w");
+        l.owner = Some("someone-else".into());
+        let d = editor_ok(&mut s, vec![MarkerOp::UpsertLayer { layer: l }]);
+        assert_eq!(d.len(), 1);
+        let stored = &s.world_snapshot("w").layers[0];
+        assert_eq!(stored.owner.as_deref(), Some(EDITOR_OWNER));
+        assert!(stored.editable);
+
+        let _ = editor_ok(
+            &mut s,
+            vec![
+                MarkerOp::UpsertMarker { marker: Marker { layer: "countries".into(), ..point("m1", "countries") } },
+                MarkerOp::SetMarkers { layer: "countries".into(), markers: vec![point("m2", "countries")] },
+            ],
+        );
+        assert_eq!(ids(&s.world_snapshot("w").markers), ["m2"]);
+        let _ = editor_ok(&mut s, vec![MarkerOp::RemoveMarker { layer: "countries".into(), id: "m2".into() }]);
+        assert!(s.world_snapshot("w").markers.is_empty());
+    }
+
+    #[test]
+    fn editor_cannot_touch_plugin_layers() {
+        let mut s = plugin_store();
+        let before = json_of(&s);
+        let (deltas, errors) = s.apply_editor(vec![
+            MarkerOp::UpsertLayer { layer: layer("p", "w") },
+            MarkerOp::UpsertMarker { marker: Marker { layer: "p".into(), ..point("x", "p") } },
+            MarkerOp::RemoveMarker { layer: "p".into(), id: "pm".into() },
+            MarkerOp::SetMarkers { layer: "p".into(), markers: Vec::new() },
+            MarkerOp::RemoveLayer { id: "p".into() },
+        ]);
+        assert!(deltas.is_empty());
+        assert_eq!(errors.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
+        assert_eq!(json_of(&s), before);
+    }
+
+    #[test]
+    fn editor_rejects_widgets_and_remove_owner() {
+        let mut s = plugin_store();
+        assert!(matches!(editor_err(&mut s, MarkerOp::UpsertWidget { widget: widget("w") }), MarkerError::Invalid(_)));
+        assert!(matches!(editor_err(&mut s, MarkerOp::RemoveWidget { id: "w".into() }), MarkerError::Invalid(_)));
+        assert!(matches!(
+            editor_err(&mut s, MarkerOp::RemoveOwner { owner: "plug".into() }),
+            MarkerError::Invalid(_)
+        ));
+        assert!(s.widgets().is_empty());
+        assert_eq!(s.world_snapshot("w").layers.len(), 1);
+    }
+
+    #[test]
+    fn editor_unknown_layers_and_owner_without_editable_flag() {
+        let mut s = plugin_store();
+        assert_eq!(
+            editor_err(&mut s, MarkerOp::UpsertMarker { marker: Marker { layer: "nope".into(), ..point("m", "nope") } }),
+            MarkerError::UnknownLayer("nope".into())
+        );
+        // owner "editor" alone does not make a layer editable.
+        let mut half = layer("half", "w");
+        half.owner = Some(EDITOR_OWNER.into());
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: half });
+        assert!(is_invalid(editor_err(&mut s, MarkerOp::UpsertMarker { marker: Marker { layer: "half".into(), ..point("m", "half") } })));
+        assert!(is_invalid(editor_err(&mut s, MarkerOp::UpsertLayer { layer: layer("half", "w") })));
+    }
+
+    #[test]
+    fn editor_layers_may_sit_under_plugin_layers_but_not_the_reverse_removal() {
+        let mut s = plugin_store();
+        let _ = editor_ok(&mut s, vec![MarkerOp::UpsertLayer { layer: child_layer("e", "w", "p") }]);
+        // A plugin layer under an editor layer.
+        let _ = accepted(&mut s, MarkerOp::UpsertLayer { layer: child_layer("pk", "w", "e") });
+
+        // Removing the editor layer would also remove a plugin layer: refused.
+        assert!(is_invalid(editor_err(&mut s, MarkerOp::RemoveLayer { id: "e".into() })));
+        // Removing the plugin root would take editor and plugin children with it: refused.
+        assert!(is_invalid(editor_err(&mut s, MarkerOp::RemoveLayer { id: "p".into() })));
+
+        let _ = accepted(&mut s, MarkerOp::RemoveLayer { id: "pk".into() });
+        let d = editor_ok(&mut s, vec![MarkerOp::RemoveLayer { id: "e".into() }]);
+        assert_eq!(d[0].ops, vec![MarkerOp::RemoveLayer { id: "e".into() }]);
+        assert_eq!(s.world_snapshot("w").layers.len(), 1);
+    }
+
+    #[test]
+    fn editor_cascades_and_refuses_cycles() {
+        let mut s = MarkerStore::new();
+        let _ = editor_ok(
+            &mut s,
+            vec![
+                MarkerOp::UpsertLayer { layer: layer("a", "w") },
+                MarkerOp::UpsertLayer { layer: child_layer("b", "w", "a") },
+                MarkerOp::UpsertLayer { layer: child_layer("c", "w", "b") },
+            ],
+        );
+        assert!(is_invalid(editor_err(&mut s, MarkerOp::UpsertLayer { layer: child_layer("a", "w", "c") })));
+        let d = editor_ok(&mut s, vec![MarkerOp::RemoveLayer { id: "a".into() }]);
+        assert_eq!(
+            d[0].ops,
+            vec![
+                MarkerOp::RemoveLayer { id: "c".into() },
+                MarkerOp::RemoveLayer { id: "b".into() },
+                MarkerOp::RemoveLayer { id: "a".into() },
+            ]
+        );
+        assert!(s.world_snapshot("w").layers.is_empty());
+    }
+
+    #[test]
+    fn apply_editor_reports_op_indexes_and_applies_the_rest() {
+        let mut s = plugin_store();
+        let rev = s.rev();
+        let (deltas, errors) = s.apply_editor(vec![
+            MarkerOp::UpsertLayer { layer: layer("ed", "w") },
+            MarkerOp::UpsertMarker { marker: Marker { layer: "p".into(), ..point("bad", "p") } },
+            MarkerOp::UpsertMarker { marker: Marker { layer: "ed".into(), ..point("good", "ed") } },
+            MarkerOp::UpsertWidget { widget: widget("w") },
+        ]);
+        assert_eq!(errors.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [1, 3]);
+        assert_eq!(deltas.len(), 1);
+        assert_eq!(deltas[0].world.as_deref(), Some("w"));
+        assert_eq!(deltas[0].ops.len(), 2);
+        assert_eq!(s.rev(), rev + 1, "one revision per call");
+        assert_eq!(ids(&s.world_snapshot("w").markers).iter().filter(|id| **id == "good").count(), 1);
     }
 }

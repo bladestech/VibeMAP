@@ -32,6 +32,19 @@ public final class Protocol {
      */
     public static JsonObject hello(String pluginVersion, String outDir, String bind, int port, String mode,
                                    String paletteFile, List<JsonObject> worlds, JsonObject ui, int renderThreads) {
+        return hello(pluginVersion, outDir, bind, port, mode, paletteFile, worlds, ui, renderThreads, null);
+    }
+
+    /**
+     * Builds the hello message including the optional public URL used for editor links.
+     *
+     * @param publicUrl public base URL (web.public-url), or null/empty to let the daemon use its own URL
+     * @return the hello message
+     * @see #hello(String, String, String, int, String, String, List, JsonObject, int)
+     */
+    public static JsonObject hello(String pluginVersion, String outDir, String bind, int port, String mode,
+                                   String paletteFile, List<JsonObject> worlds, JsonObject ui, int renderThreads,
+                                   String publicUrl) {
         JsonObject o = tag("hello");
         o.addProperty("protocol", VERSION);
         o.addProperty("plugin_version", pluginVersion);
@@ -40,6 +53,9 @@ public final class Protocol {
         web.addProperty("bind", bind);
         web.addProperty("port", port);
         web.addProperty("mode", mode);
+        if (publicUrl != null && !publicUrl.isEmpty()) {
+            web.addProperty("public_url", publicUrl);
+        }
         o.add("web", web);
         if (paletteFile != null) {
             o.addProperty("palette_path", paletteFile);
@@ -165,7 +181,7 @@ public final class Protocol {
 
     /**
      * @param id   command id, echoed in the reply
-     * @param cmd  "render_full", "render_radius", "pause", "resume" or "status"
+     * @param cmd  "render_full", "render_radius", "pause", "resume", "status" or "editor_link"
      * @param args command arguments
      * @return the command message
      */

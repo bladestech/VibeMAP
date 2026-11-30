@@ -72,6 +72,29 @@ class ProtocolTest {
     }
 
     @Test
+    void helloCarriesOptionalPublicUrl() {
+        JsonObject ui = new JsonObject();
+        JsonObject with = Protocol.hello("0.1.0", "/out", "0.0.0.0", 8100, "both", null, new ArrayList<>(), ui, 0,
+                "https://map.example.net/");
+        assertEquals("https://map.example.net/", with.getAsJsonObject("web").get("public_url").getAsString());
+        // Null and empty mean "not configured": the key is left out so the daemon falls back.
+        JsonObject none = Protocol.hello("0.1.0", "/out", "0.0.0.0", 8100, "both", null, new ArrayList<>(), ui, 0, null);
+        assertFalse(none.getAsJsonObject("web").has("public_url"));
+        JsonObject empty = Protocol.hello("0.1.0", "/out", "0.0.0.0", 8100, "both", null, new ArrayList<>(), ui, 0, "");
+        assertFalse(empty.getAsJsonObject("web").has("public_url"));
+    }
+
+    @Test
+    void editorLinkCommandCarriesPlayer() {
+        JsonObject args = new JsonObject();
+        args.addProperty("player", "Alex");
+        args.addProperty("uuid", "8c1f0000-0000-4000-8000-000000000001");
+        assertEquals(parse("{\"t\":\"command\",\"id\":5,\"cmd\":\"editor_link\","
+                        + "\"args\":{\"player\":\"Alex\",\"uuid\":\"8c1f0000-0000-4000-8000-000000000001\"}}"),
+                Protocol.command(5L, "editor_link", args));
+    }
+
+    @Test
     void markersMessageWrapsOps() {
         JsonArray ops = new JsonArray();
         ops.add(parse("{\"op\":\"remove_owner\",\"owner\":\"X\"}"));

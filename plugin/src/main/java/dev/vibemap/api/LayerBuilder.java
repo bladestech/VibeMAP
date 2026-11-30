@@ -20,6 +20,8 @@ public final class LayerBuilder {
     private String world;
     private int priority;
     private boolean defaultVisible = true;
+    private String parent;
+    private boolean editable;
     private final List<CategoryBuilder> categories = new ArrayList<>();
 
     LayerBuilder(MarkerHub hub, String owner, String id) {
@@ -74,6 +76,30 @@ public final class LayerBuilder {
     }
 
     /**
+     * Nests the layer under another layer of the same world. The layer then inherits its parent's
+     * removal: removing the parent removes this layer and its markers too.
+     *
+     * @param layerId id of the parent layer, or null for a top-level layer
+     * @return this
+     */
+    public LayerBuilder parent(String layerId) {
+        this.parent = layerId == null || layerId.isEmpty() ? null : layerId;
+        return this;
+    }
+
+    /**
+     * Marks the layer as editable in the web editor. Only layers the editor created are editable there,
+     * so this is informational for plugin layers.
+     *
+     * @param editable whether the web editor may change this layer
+     * @return this
+     */
+    public LayerBuilder editable(boolean editable) {
+        this.editable = editable;
+        return this;
+    }
+
+    /**
      * Adds a top-level category.
      *
      * @param id    category id, without slashes
@@ -116,6 +142,12 @@ public final class LayerBuilder {
         o.addProperty("world", world);
         o.addProperty("priority", priority);
         o.addProperty("default_visible", defaultVisible);
+        if (parent != null) {
+            o.addProperty("parent", parent);
+        }
+        if (editable) {
+            o.addProperty("editable", true);
+        }
         JsonArray cats = new JsonArray();
         for (CategoryBuilder c : categories) {
             cats.add(c.toJson());

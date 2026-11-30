@@ -3,11 +3,11 @@
 #![forbid(unsafe_code)]
 
 use axum::Router;
-use axum::extract::{Path, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::Json;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
@@ -17,6 +17,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, UNIX_EPOCH};
 use tokio::sync::{broadcast, watch};
@@ -26,6 +27,7 @@ use tower_http::compression::CompressionLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 use vibemap_markers::{Delta, MarkerStore};
 
+pub mod editor;
 pub mod static_export;
 
 #[cfg(test)]
@@ -42,6 +44,9 @@ pub struct Settings {
     pub worlds: Vec<WorldInfo>,
     /// Free-form UI options (title, default world, theme...) passed through from config.
     pub ui: serde_json::Value,
+    /// True when the admin editor API is served (daemon server mode).
+    #[serde(default)]
+    pub editor: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -86,17 +91,24 @@ pub struct AppState {
     pub markers: RwLock<MarkerStore>,
     pub players: RwLock<Vec<Player>>,
     pub live: broadcast::Sender<LiveEvent>,
+    /// Editor login tokens and sessions. Sessions are loaded from `out_dir` at construction.
+    pub editor: editor::EditorAuth,
+    /// Set when markers changed and are not saved yet. The daemon's save loop clears it.
+    markers_dirty: AtomicBool,
 }
 
 impl AppState {
     pub fn new(out_dir: PathBuf, settings: Settings, markers: MarkerStore) -> Arc<Self> {
         let (live, _) = broadcast::channel(1024);
+        let editor = editor::EditorAuth::load(&out_dir);
         Arc::new(Self {
             out_dir,
             settings: RwLock::new(settings),
             markers: RwLock::new(markers),
             players: RwLock::new(Vec::new()),
             live,
+            editor,
+            markers_dirty: AtomicBool::new(false),
         })
     }
 
@@ -104,7 +116,20 @@ impl AppState {
     pub fn publish(&self, ev: LiveEvent) {
         let _ = self.live.send(ev);
     }
+
+    /// Records that markers changed and need saving.
+    pub fn mark_markers_dirty(&self) {
+        self.markers_dirty.store(true, Ordering::Release);
+    }
+
+    /// Clears the dirty flag and returns whether it was set.
+    pub fn take_markers_dirty(&self) -> bool {
+        self.markers_dirty.swap(false, Ordering::AcqRel)
+    }
 }
+
+/// Request body limit for every route (editor ops are the largest payload).
+pub const BODY_LIMIT: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct WebConfig {
@@ -134,8 +159,13 @@ fn app(state: Arc<AppState>, stop: Arc<watch::Sender<bool>>, cors_any: bool) -> 
         .route("/api/widgets", get(widgets_handler))
         .route("/api/players", get(players_handler))
         .route("/api/live", get(live_handler))
+        .route("/api/editor/login", post(editor::login_handler))
+        .route("/api/editor/me", get(editor::me_handler))
+        .route("/api/editor/logout", post(editor::logout_handler))
+        .route("/api/editor/ops", post(editor::ops_handler))
         .route("/tiles/{world}/{lod}/{file}", get(tile_handler))
         .fallback(ui_handler)
+        .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(CompressionLayer::new())
         .with_state(ctx);
     if cors_any {

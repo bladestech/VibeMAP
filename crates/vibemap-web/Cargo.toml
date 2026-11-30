@@ -18,3 +18,7 @@ serde_json.workspace = true
 tracing.workspace = true
 parking_lot.workspace = true
 anyhow.workspace = true
+getrandom.workspace = true
+
+[dev-dependencies]
+tower = { version = "0.5.3", features = ["util"] }

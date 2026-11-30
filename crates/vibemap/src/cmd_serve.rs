@@ -75,6 +75,8 @@ fn build_settings(out: &Path) -> Settings {
         format,
         worlds,
         ui: base.map_or(serde_json::Value::Null, |s| s.ui),
+        // No daemon here to issue editor login tokens.
+        editor: false,
     }
 }
 

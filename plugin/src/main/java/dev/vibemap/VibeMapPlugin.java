@@ -25,6 +25,7 @@ import java.util.logging.Level;
 import org.bukkit.Bukkit;
 import org.bukkit.World;
 import org.bukkit.command.CommandSender;
+import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
 import org.bukkit.event.Listener;
 import org.bukkit.event.server.PluginDisableEvent;
@@ -49,6 +50,8 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
 
     private final Map<String, Progress> progress = new ConcurrentHashMap<>();
     private final Map<Long, CommandSender> pendingReplies = new ConcurrentHashMap<>();
+    /** Players waiting for an editor login link, by command id. */
+    private final Map<Long, Player> pendingEditorLinks = new ConcurrentHashMap<>();
     private final AtomicLong nextCommandId = new AtomicLong(1);
     private final CompletableFuture<Void> paletteReady = new CompletableFuture<>();
     private final Set<String> builtinWidgetIds = new HashSet<>();
@@ -75,6 +78,16 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
         @Override
         public void onReply(long id, boolean ok, String message) {
             runOnMain(() -> {
+                Player editorPlayer = pendingEditorLinks.remove(id);
+                if (editorPlayer != null) {
+                    // The message is the login URL. It is shown only to the player who asked.
+                    if (ok) {
+                        editorPlayer.sendMessage(EditorLink.message(message));
+                    } else {
+                        editorPlayer.sendMessage("[VibeMAP] error: " + message);
+                    }
+                    return;
+                }
                 CommandSender s = pendingReplies.remove(id);
                 if (s != null) {
                     s.sendMessage(ok ? "[VibeMAP] " + message : "[VibeMAP] error: " + message);
@@ -162,7 +175,7 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
         }
         String palette = getDataFolder().toPath().resolve("palette.json").toAbsolutePath().toString();
         return Protocol.hello(VERSION, settings.outDir(), settings.bind(), settings.port(), settings.mode(),
-                palette, worlds, settings.ui(), settings.renderThreads());
+                palette, worlds, settings.ui(), settings.renderThreads(), settings.publicUrl());
     }
 
     private PlayerTracker newPlayerTracker() {
@@ -364,6 +377,25 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
             daemon.send(Protocol.markers(sync));
         }
         reply(s, "configuration reloaded; web, world and render settings apply after the daemon restarts");
+    }
+
+    /** Asks the daemon for a one-time editor login link for {@code s}, a player. */
+    void commandEditor(CommandSender s) {
+        if (!(s instanceof Player player)) {
+            reply(s, "only players can open the editor");
+            return;
+        }
+        if (!daemon.isConnected()) {
+            reply(s, "the daemon is not running");
+            return;
+        }
+        JsonObject args = new JsonObject();
+        args.addProperty("player", player.getName());
+        args.addProperty("uuid", player.getUniqueId().toString());
+        long id = nextCommandId.getAndIncrement();
+        pendingEditorLinks.put(id, player);
+        daemon.send(Protocol.command(id, "editor_link", args));
+        reply(s, "preparing your editor link...");
     }
 
     private void sendCommand(CommandSender s, String cmd, JsonObject args) {

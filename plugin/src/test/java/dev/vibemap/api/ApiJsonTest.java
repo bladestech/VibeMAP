@@ -46,6 +46,27 @@ class ApiJsonTest {
     }
 
     @Test
+    void nestedLayerCarriesParentAndEditableFlag() {
+        MarkerHub hub = new MarkerHub();
+        VibeMapAPI api = hub.api(null);
+        api.layer("countries").label("Countries").world("world").update();
+        api.layer("counties").label("Counties").world("world").parent("countries").update();
+        api.layer("cities").label("Cities").world("world").parent(null).editable(true).update();
+        JsonArray ops = hub.drainOps();
+        assertEquals(3, ops.size());
+        // A top-level layer keeps the exact JSON shape: no parent and no editable key.
+        assertJson("""
+                {"op":"upsert_layer","layer":{"id":"countries","label":"Countries","world":"world","priority":0,
+                 "default_visible":true,"categories":[]}}""", op(ops, 0));
+        assertJson("""
+                {"op":"upsert_layer","layer":{"id":"counties","label":"Counties","world":"world","priority":0,
+                 "default_visible":true,"categories":[],"parent":"countries"}}""", op(ops, 1));
+        assertJson("""
+                {"op":"upsert_layer","layer":{"id":"cities","label":"Cities","world":"world","priority":0,
+                 "default_visible":true,"categories":[],"editable":true}}""", op(ops, 2));
+    }
+
+    @Test
     void polygonWithHoleAndStyleFlattensShapeIntoMarker() {
         MarkerHub hub = new MarkerHub();
         MapLayer l = hub.api(null).layer("areas").world("world").update();

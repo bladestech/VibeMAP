@@ -51,6 +51,7 @@ fn settings() -> Settings {
             },
         ],
         ui: serde_json::json!({ "title": "Test" }),
+        editor: true,
     }
 }
 
@@ -92,13 +93,24 @@ struct Conn {
 
 impl Conn {
     async fn open(addr: SocketAddr, path: &str, extra: &[(&str, &str)]) -> Conn {
+        Conn::request(addr, "GET", path, extra, &[]).await
+    }
+
+    /// Sends one request (with a body when `body` is non-empty or the method is POST) and reads
+    /// the status line and headers. The body is read separately.
+    async fn request(addr: SocketAddr, method: &str, path: &str, extra: &[(&str, &str)], body: &[u8]) -> Conn {
         let mut stream = TcpStream::connect(addr).await.unwrap();
-        let mut req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+        let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
         for (k, v) in extra {
             req.push_str(&format!("{k}: {v}\r\n"));
         }
+        if method == "POST" || !body.is_empty() {
+            req.push_str(&format!("Content-Length: {}\r\n", body.len()));
+        }
         req.push_str("\r\n");
         stream.write_all(req.as_bytes()).await.unwrap();
+        // The server may answer and close before reading a large body; that is not a client error.
+        let _ = stream.write_all(body).await;
 
         let mut reader = BufReader::new(stream);
         let mut line = String::new();
@@ -183,9 +195,20 @@ impl Resp {
 }
 
 async fn get(addr: SocketAddr, path: &str, extra: &[(&str, &str)]) -> Resp {
-    let mut c = Conn::open(addr, path, extra).await;
+    send(addr, "GET", path, extra, &[]).await
+}
+
+async fn send(addr: SocketAddr, method: &str, path: &str, extra: &[(&str, &str)], body: &[u8]) -> Resp {
+    let mut c = Conn::request(addr, method, path, extra, body).await;
     let body = c.body().await;
     Resp { status: c.status, headers: c.headers, body }
+}
+
+/// POST a JSON value (with the matching Content-Type).
+async fn post_json(addr: SocketAddr, path: &str, extra: &[(&str, &str)], value: &serde_json::Value) -> Resp {
+    let mut headers = vec![("Content-Type", "application/json")];
+    headers.extend_from_slice(extra);
+    send(addr, "POST", path, &headers, &serde_json::to_vec(value).unwrap()).await
 }
 
 /// Starts `app` on an ephemeral loopback port.
@@ -302,6 +325,9 @@ async fn settings_json() {
     assert_eq!(parsed.worlds.len(), 2);
     assert_eq!(parsed.worlds[0].tile_bounds, Some([-1, -1, 0, 0]));
     assert_eq!(parsed.ui["title"], "Test");
+    assert!(parsed.editor);
+    let raw: serde_json::Value = serde_json::from_slice(&resp.body).unwrap();
+    assert_eq!(raw["editor"], true);
 }
 
 #[tokio::test]
@@ -576,4 +602,272 @@ fn static_write_all_writes_every_file() {
     assert!(dir.0.join("markers").join("nether.x-y_1.json").is_file());
     assert!(dir.0.join("widgets.json").is_file());
     assert!(dir.0.join("players.json").is_file());
+    // The editor API does not exist on a static host, so the exported settings never claim it.
+    assert!(!settings_back.editor);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Editor: login, sessions, ops (docs/EDITOR.md §2-3)
+// ---------------------------------------------------------------------------------------------
+
+fn bearer(session: &str) -> String {
+    format!("Bearer {session}")
+}
+
+/// Logs in through the HTTP API and returns the session id.
+async fn login_http(addr: SocketAddr, token: &str) -> String {
+    let r = post_json(addr, "/api/editor/login", &[], &serde_json::json!({ "token": token })).await;
+    assert_eq!(r.status, 200, "login failed: {}", String::from_utf8_lossy(&r.body));
+    let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+    v["session"].as_str().expect("session").to_owned()
+}
+
+/// A plugin layer "plug" in world "world" with one marker, for read-only checks.
+fn plugin_layer_state(dir: &TempDir) -> Arc<AppState> {
+    let state = state_with_tiles(dir);
+    let layer = vibemap_markers::Layer {
+        id: "plug".into(),
+        label: "Plugin".into(),
+        world: "world".into(),
+        priority: 0,
+        default_visible: true,
+        categories: Vec::new(),
+        owner: Some("plug".into()),
+        parent: None,
+        editable: false,
+    };
+    let marker = vibemap_markers::Marker {
+        id: "pm".into(),
+        layer: "plug".into(),
+        category: None,
+        shape: vibemap_markers::Shape::Point { pos: vibemap_markers::Pos { x: 1.0, z: 2.0 }, icon: None },
+        label: None,
+        tooltip: None,
+        popup: None,
+        style: Default::default(),
+    };
+    let (_, errors) = state.markers.write().apply(vec![
+        vibemap_markers::MarkerOp::UpsertLayer { layer },
+        vibemap_markers::MarkerOp::UpsertMarker { marker },
+    ]);
+    assert!(errors.is_empty());
+    state
+}
+
+#[tokio::test]
+async fn editor_login_me_and_logout() {
+    let dir = TempDir::new("ed-login");
+    let state = state_with_tiles(&dir);
+    let token = state.editor.issue_token("Alex", editor::now_secs());
+    let addr = spawn(router(state.clone())).await;
+
+    let r = post_json(addr, "/api/editor/login", &[], &serde_json::json!({ "token": token })).await;
+    assert_eq!(r.status, 200);
+    let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v["player"], "Alex");
+    let expires = v["expires_at"].as_u64().unwrap();
+    assert!(expires >= editor::now_secs() + editor::SESSION_TTL_SECS - 5);
+    let session = v["session"].as_str().unwrap().to_owned();
+    assert_eq!(session.len(), 43);
+
+    let me = get(addr, "/api/editor/me", &[("Authorization", &bearer(&session))]).await;
+    assert_eq!(me.status, 200);
+    let v: serde_json::Value = serde_json::from_slice(&me.body).unwrap();
+    assert_eq!(v["player"], "Alex");
+    assert_eq!(v["expires_at"], expires);
+
+    // The scheme must be Bearer.
+    let wrong = get(addr, "/api/editor/me", &[("Authorization", &format!("Token {session}"))]).await;
+    assert_eq!(wrong.status, 401);
+
+    let out = send(addr, "POST", "/api/editor/logout", &[("Authorization", &bearer(&session))], &[]).await;
+    assert_eq!(out.status, 204);
+    assert!(out.body.is_empty());
+    let me = get(addr, "/api/editor/me", &[("Authorization", &bearer(&session))]).await;
+    assert_eq!(me.status, 401);
+}
+
+#[tokio::test]
+async fn editor_login_rejects_unknown_reused_and_expired_tokens() {
+    let dir = TempDir::new("ed-badlogin");
+    let state = state_with_tiles(&dir);
+    let addr = spawn(router(state.clone())).await;
+
+    let bad = post_json(addr, "/api/editor/login", &[], &serde_json::json!({ "token": "nope" })).await;
+    assert_eq!(bad.status, 401);
+
+    let token = state.editor.issue_token("Alex", editor::now_secs());
+    assert_eq!(post_json(addr, "/api/editor/login", &[], &serde_json::json!({ "token": token })).await.status, 200);
+    let reused = post_json(addr, "/api/editor/login", &[], &serde_json::json!({ "token": token })).await;
+    assert_eq!(reused.status, 401, "a token works once");
+
+    // Issued at the epoch, so long expired.
+    let old = state.editor.issue_token("Bo", 0);
+    let expired = post_json(addr, "/api/editor/login", &[], &serde_json::json!({ "token": old })).await;
+    assert_eq!(expired.status, 401);
+
+    // A body without a token is a client error, not a login.
+    let missing = post_json(addr, "/api/editor/login", &[], &serde_json::json!({})).await;
+    assert!((400..500).contains(&missing.status));
+}
+
+#[tokio::test]
+async fn editor_ops_require_a_session() {
+    let dir = TempDir::new("ed-auth");
+    let state = state_with_tiles(&dir);
+    let addr = spawn(router(state.clone())).await;
+    let body = serde_json::json!({ "ops": [] });
+
+    let none = post_json(addr, "/api/editor/ops", &[], &body).await;
+    assert_eq!(none.status, 401);
+    let fake = post_json(addr, "/api/editor/ops", &[("Authorization", "Bearer forged")], &body).await;
+    assert_eq!(fake.status, 401);
+
+    // An expired session is refused too.
+    let token = state.editor.issue_token("Alex", 0);
+    let session = state.editor.login(&token, 0).expect("login at epoch");
+    let stale = post_json(addr, "/api/editor/ops", &[("Authorization", &bearer(&session.id))], &body).await;
+    assert_eq!(stale.status, 401);
+
+    let token = state.editor.issue_token("Alex", editor::now_secs());
+    let session = login_http(addr, &token).await;
+    let ok = post_json(addr, "/api/editor/ops", &[("Authorization", &bearer(&session))], &body).await;
+    assert_eq!(ok.status, 200);
+    let v: serde_json::Value = serde_json::from_slice(&ok.body).unwrap();
+    assert_eq!(v["errors"], serde_json::json!([]));
+}
+
+#[tokio::test]
+async fn editor_ops_apply_report_errors_and_protect_plugin_layers() {
+    let dir = TempDir::new("ed-ops");
+    let state = plugin_layer_state(&dir);
+    let addr = spawn(router(state.clone())).await;
+    let token = state.editor.issue_token("Alex", editor::now_secs());
+    let session = login_http(addr, &token).await;
+
+    let ops = serde_json::json!({ "ops": [
+        { "op": "upsert_layer", "layer": { "id": "mine", "label": "Mine", "world": "world" } },
+        { "op": "upsert_marker", "marker": { "id": "m1", "layer": "mine", "type": "point",
+            "pos": {"x": 4.0, "z": 5.0}, "label": "Home" } },
+        { "op": "upsert_marker", "marker": { "id": "bad", "layer": "plug", "type": "point",
+            "pos": {"x": 0.0, "z": 0.0} } },
+        { "op": "upsert_widget", "widget": { "id": "w", "title": null,
+            "anchor": {"type": "screen", "corner": "top_left"}, "components": [] } }
+    ]});
+    let r = post_json(addr, "/api/editor/ops", &[("Authorization", &bearer(&session))], &ops).await;
+    assert_eq!(r.status, 200);
+    let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap();
+    assert_eq!(v["rev"], 2);
+    let errors = v["errors"].as_array().unwrap();
+    assert_eq!(errors.iter().map(|e| e["index"].as_u64().unwrap()).collect::<Vec<_>>(), [2, 3]);
+    assert!(errors[0]["message"].as_str().unwrap().contains("read-only"));
+
+    // The new layer is editor-owned and editable; the plugin layer kept its marker.
+    let snap = get(addr, "/api/markers/world", &[]).await;
+    let snap: vibemap_markers::WorldMarkers = serde_json::from_slice(&snap.body).unwrap();
+    let mine = snap.layers.iter().find(|l| l.id == "mine").expect("editor layer");
+    assert_eq!(mine.owner.as_deref(), Some("editor"));
+    assert!(mine.editable);
+    assert_eq!(snap.markers.iter().filter(|m| m.layer == "plug").count(), 1);
+    assert_eq!(snap.markers.iter().filter(|m| m.layer == "mine").count(), 1);
+    assert!(state.take_markers_dirty(), "editor changes must be saved");
+    assert!(!state.take_markers_dirty(), "take clears the flag");
+}
+
+#[tokio::test]
+async fn editor_deltas_reach_live_feed() {
+    let dir = TempDir::new("ed-sse");
+    let state = state_with_tiles(&dir);
+    let addr = spawn(router(state.clone())).await;
+    let token = state.editor.issue_token("Alex", editor::now_secs());
+    let session = login_http(addr, &token).await;
+
+    let mut live = Conn::open(addr, "/api/live", &[]).await;
+    read_sse_until(&mut live, "event: players").await;
+
+    let ops = serde_json::json!({ "ops": [
+        { "op": "upsert_layer", "layer": { "id": "sse_layer", "label": "Live", "world": "world" } }
+    ]});
+    let r = post_json(addr, "/api/editor/ops", &[("Authorization", &bearer(&session))], &ops).await;
+    assert_eq!(r.status, 200);
+    let seen = read_sse_until(&mut live, "event: markers").await;
+    assert!(seen.contains("sse_layer"), "markers event missing the layer: {seen}");
+    assert!(seen.contains("\"owner\":\"editor\""), "editor ownership not broadcast: {seen}");
+}
+
+/// Calls the router in-process. A socket is not used here: when the server refuses a too-large body
+/// it closes the connection with unread bytes, which Windows reports as a reset before the client
+/// can read the 413.
+#[tokio::test]
+async fn editor_body_limit_is_4_mib() {
+    use tower::ServiceExt;
+    let dir = TempDir::new("ed-limit");
+    let state = state_with_tiles(&dir);
+    let token = state.editor.issue_token("Alex", editor::now_secs());
+    let session = state.editor.login(&token, editor::now_secs()).expect("login").id;
+    let post = |pad: usize| {
+        let body = format!("{{\"ops\":[],\"pad\":\"{}\"}}", "x".repeat(pad));
+        axum::http::Request::builder()
+            .method("POST")
+            .uri("/api/editor/ops")
+            .header("content-type", "application/json")
+            .header("authorization", bearer(&session))
+            .body(axum::body::Body::from(body))
+            .unwrap()
+    };
+    let app = router(state);
+    let under = app.clone().oneshot(post(3 * 1024 * 1024)).await.unwrap();
+    assert_eq!(under.status(), 200, "3 MiB body should be accepted");
+    let over = app.oneshot(post(5 * 1024 * 1024)).await.unwrap();
+    assert_eq!(over.status(), 413, "5 MiB body should be refused");
+}
+
+#[tokio::test]
+async fn editor_sessions_survive_a_restart() {
+    let dir = TempDir::new("ed-reload");
+    let session_id = {
+        let state = state_with_tiles(&dir);
+        let token = state.editor.issue_token("Alex", editor::now_secs());
+        state.editor.login(&token, editor::now_secs()).expect("login").id
+    };
+    assert!(dir.0.join("editor_sessions.json").is_file());
+    assert!(!dir.0.join("editor_sessions.json.tmp").exists());
+
+    // A fresh state on the same output directory, like a daemon restart.
+    let state = AppState::new(dir.0.clone(), settings(), MarkerStore::new());
+    let addr = spawn(router(state)).await;
+    let me = get(addr, "/api/editor/me", &[("Authorization", &bearer(&session_id))]).await;
+    assert_eq!(me.status, 200);
+    let v: serde_json::Value = serde_json::from_slice(&me.body).unwrap();
+    assert_eq!(v["player"], "Alex");
+}
+
+#[tokio::test]
+async fn editor_expired_sessions_are_dropped_on_load() {
+    let dir = TempDir::new("ed-prune");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let now = editor::now_secs();
+    let doc = serde_json::json!([
+        { "id": "old-session", "player": "Old", "expires_at": 1 },
+        { "id": "live-session", "player": "Live", "expires_at": now + 3600 }
+    ]);
+    std::fs::write(dir.0.join("editor_sessions.json"), doc.to_string()).unwrap();
+
+    let state = AppState::new(dir.0.clone(), settings(), MarkerStore::new());
+    assert!(state.editor.session("old-session", now).is_none());
+    assert_eq!(state.editor.session("live-session", now).unwrap().player, "Live");
+
+    // Logging out removes the session from the file as well.
+    assert!(state.editor.logout("live-session"));
+    let text = std::fs::read_to_string(dir.0.join("editor_sessions.json")).unwrap();
+    assert!(!text.contains("live-session"));
+}
+
+#[tokio::test]
+async fn editor_unreadable_sessions_file_starts_empty() {
+    let dir = TempDir::new("ed-corrupt");
+    std::fs::create_dir_all(&dir.0).unwrap();
+    std::fs::write(dir.0.join("editor_sessions.json"), "{not json").unwrap();
+    let state = AppState::new(dir.0.clone(), settings(), MarkerStore::new());
+    assert!(state.editor.session("anything", 0).is_none());
 }

@@ -9,11 +9,13 @@ use std::time::Duration;
 
 /// Write settings, markers and widgets.
 pub fn write_all(state: &AppState) -> io::Result<()> {
-    let settings = state.settings.read().clone();
+    let mut settings = state.settings.read().clone();
     // Validate every world name before touching the disk: they become file names.
     if let Some(bad) = settings.worlds.iter().find(|w| !crate::valid_world(&w.name)) {
         return Err(io::Error::new(io::ErrorKind::InvalidInput, format!("invalid world name {:?}", bad.name)));
     }
+    // The editor API needs the daemon; a static host has no such endpoints.
+    settings.editor = false;
     let out = &state.out_dir;
     std::fs::create_dir_all(out)?;
     write_json_atomic(&out.join("settings.json"), &settings)?;
@@ -43,7 +45,7 @@ fn write_json_atomic<T: serde::Serialize + ?Sized>(path: &Path, value: &T) -> io
 
 /// Write to `<path>.tmp` then rename over `path`. Windows refuses to rename over a file that is
 /// momentarily open (e.g. by a static host), so on failure remove the target and retry a few times.
-fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut tmp_name = path.as_os_str().to_owned();
     tmp_name.push(".tmp");
     let tmp = std::path::PathBuf::from(tmp_name);

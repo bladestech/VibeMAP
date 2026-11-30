@@ -12,6 +12,9 @@ web:
   mode: server
   # Output directory for tiles and static files. Relative paths are inside plugins/VibeMAP/.
   out-dir: web
+  # Public base URL of the map, used for /vibemap editor links, for example https://map.example.net/
+  # Empty = the daemon's own address (fine on a LAN or localhost; set it behind a proxy or public host).
+  public-url: ""
 
 # Worlds to render and show. "*" means every loaded world, or list names explicitly, for example:
 # worlds:

@@ -148,6 +148,7 @@ fn commands() {
         ("pause", CommandKind::Pause),
         ("resume", CommandKind::Resume),
         ("status", CommandKind::Status),
+        ("editor_link", CommandKind::EditorLink),
     ] {
         let s = format!(r#"{{"t":"command","id":1,"cmd":"{name}"}}"#);
         match parse(&s) {
@@ -157,6 +158,49 @@ fn commands() {
             }
             other => panic!("wrong variant: {other:?}"),
         }
+    }
+}
+
+#[test]
+fn editor_link_command_carries_player_and_uuid() {
+    match parse(
+        r#"{"t":"command","id":9,"cmd":"editor_link","args":{"player":"Alex","uuid":"8c1f0000-0000-4000-8000-000000000001"}}"#,
+    ) {
+        PluginMsg::Command { id, cmd, args } => {
+            assert_eq!(id, 9);
+            assert_eq!(cmd, CommandKind::EditorLink);
+            assert_eq!(args["player"], "Alex");
+            assert_eq!(args["uuid"], "8c1f0000-0000-4000-8000-000000000001");
+        }
+        other => panic!("wrong variant: {other:?}"),
+    }
+    let v = serde_json::to_value(CommandKind::EditorLink).unwrap();
+    assert_eq!(v, "editor_link");
+}
+
+#[test]
+fn hello_web_public_url_is_optional() {
+    match parse(
+        r#"{"t":"hello","protocol":1,"plugin_version":"1.0.0","out_dir":"o",
+            "web":{"bind":"0.0.0.0","port":8100,"mode":"both","public_url":"https://map.example.net/"},
+            "palette_path":null,"worlds":[]}"#,
+    ) {
+        PluginMsg::Hello { web, .. } => assert_eq!(web.public_url.as_deref(), Some("https://map.example.net/")),
+        other => panic!("wrong variant: {other:?}"),
+    }
+    match parse(
+        r#"{"t":"hello","protocol":1,"plugin_version":"1.0.0","out_dir":"o",
+            "web":{"bind":"0.0.0.0","port":8100,"mode":"server"},"palette_path":null,"worlds":[]}"#,
+    ) {
+        PluginMsg::Hello { web, .. } => assert!(web.public_url.is_none()),
+        other => panic!("wrong variant: {other:?}"),
+    }
+    match parse(
+        r#"{"t":"hello","protocol":1,"plugin_version":"1.0.0","out_dir":"o",
+            "web":{"bind":"0.0.0.0","port":8100,"mode":"server","public_url":null},"palette_path":null,"worlds":[]}"#,
+    ) {
+        PluginMsg::Hello { web, .. } => assert!(web.public_url.is_none()),
+        other => panic!("wrong variant: {other:?}"),
     }
 }
 

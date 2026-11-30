@@ -9,6 +9,9 @@ permissions:
   vibemap.admin:
     description: Use /vibemap render, pause, resume and reload.
     default: op
+  vibemap.editor:
+    description: Open the web map editor with /vibemap editor. The link logs the player in as an editor.
+    default: op
   vibemap.hidden:
     description: Hide this player from the VibeMAP live player list.
     default: false

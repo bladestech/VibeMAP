@@ -23,6 +23,9 @@ pub struct HelloWeb {
     pub port: u16,
     /// "server" | "static" | "both"
     pub mode: String,
+    /// Public base URL for links handed to players (`web.public-url`). None = the ready URL.
+    #[serde(default)]
+    pub public_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -33,6 +36,8 @@ pub enum CommandKind {
     Pause,
     Resume,
     Status,
+    /// Creates a one-time editor login token. args: `{player, uuid}`. Reply: the login URL.
+    EditorLink,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
