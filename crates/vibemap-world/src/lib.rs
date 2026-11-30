@@ -167,12 +167,33 @@ impl ChunkDecoder {
             if let Some(list) = palette {
                 for v in list.iter() {
                     let v = v?;
-                    let id = match v.as_compound().map(|c| c.get("Name")).transpose()? {
-                        Some(Some(name)) => name.as_str().map_or(BlockId::AIR, |s| {
-                            self.block_id(s.as_bytes())
-                        }),
-                        _ => BlockId::AIR,
+                    // Block palette entry formats:
+                    // - 26.x homogeneous list: plain strings ("minecraft:stone").
+                    // - 26.x heterogeneous list (some entries have properties): every entry is a
+                    //   compound; plain ones are wrapped as {"": "minecraft:dirt"}, others are
+                    //   {id: "minecraft:oak_log", properties: {...}}.
+                    // - Pre-26: {Name, Properties} compounds.
+                    // Colours depend only on the name; strip any "[prop=value]" suffix too.
+                    let name = match v {
+                        Value::String(s) => Some(s),
+                        Value::Compound(c) => {
+                            let mut found = None;
+                            for entry in c.iter() {
+                                let (k, val) = entry?;
+                                if matches!(k.as_bytes(), b"id" | b"Name" | b"") {
+                                    found = val.as_str();
+                                    break;
+                                }
+                            }
+                            found
+                        }
+                        _ => None,
                     };
+                    let id = name.map_or(BlockId::AIR, |s| {
+                        let b = s.as_bytes();
+                        let b = b.iter().position(|&ch| ch == b'[').map_or(b, |i| &b[..i]);
+                        self.block_id(b)
+                    });
                     sec.blocks_palette.push(id);
                 }
             }

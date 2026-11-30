@@ -1293,6 +1293,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "flate2",
  "parking_lot",
  "rayon",
  "rustc-hash",
@@ -1353,6 +1354,7 @@ dependencies = [
 name = "vibemap-render"
 version = "0.1.0"
 dependencies = [
+ "flate2",
  "image-webp",
  "png",
  "thiserror",

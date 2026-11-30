@@ -12,3 +12,6 @@ vibemap-anvil.workspace = true
 image-webp.workspace = true
 png.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+flate2.workspace = true
