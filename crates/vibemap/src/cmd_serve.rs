@@ -1,0 +1,89 @@
+//! `vibemap serve`: serve an existing output directory. Settings are rebuilt from `settings.json`
+//! (if present) and the tile directories; markers come from `markers.json`.
+
+use crate::cli::ServeArgs;
+use crate::engine::lod0_bounds;
+use anyhow::{Context, Result};
+use std::collections::BTreeSet;
+use std::fs;
+use std::path::Path;
+use vibemap_markers::MarkerStore;
+use vibemap_web::{AppState, Settings, WebConfig, WorldInfo, serve};
+
+const DEFAULT_MAX_LOD: u32 = 6;
+const TILE_SIZE: u32 = 512;
+
+pub async fn run(args: ServeArgs) -> Result<()> {
+    let bind = args.bind.parse().with_context(|| format!("bad --bind {}", args.bind))?;
+    let settings = build_settings(&args.out);
+    let markers = MarkerStore::load(&args.out.join("markers.json")).context("loading markers.json")?;
+    let app = AppState::new(args.out.clone(), settings, markers);
+    tracing::info!(out = %args.out.display(), "serving at http://{bind}/");
+    serve(app, WebConfig { bind, cors_any: false }, async {
+        let _ = tokio::signal::ctrl_c().await;
+    })
+    .await
+}
+
+/// Worlds are the union of `settings.json` entries and tile directories. Tile bounds are always
+/// rescanned from disk.
+fn build_settings(out: &Path) -> Settings {
+    let base: Option<Settings> = match fs::read(out.join("settings.json")) {
+        Ok(bytes) => match serde_json::from_slice(&bytes) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                tracing::warn!(error = %e, "settings.json unreadable, rebuilding from tiles");
+                None
+            }
+        },
+        Err(_) => None,
+    };
+
+    let mut names: BTreeSet<String> = base.iter().flat_map(|s| s.worlds.iter().map(|w| w.name.clone())).collect();
+    if let Ok(entries) = fs::read_dir(out.join("tiles")) {
+        for entry in entries.flatten() {
+            if entry.file_type().is_ok_and(|t| t.is_dir())
+                && let Some(name) = entry.file_name().to_str()
+            {
+                names.insert(name.to_owned());
+            }
+        }
+    }
+
+    let worlds = names
+        .into_iter()
+        .map(|name| {
+            let prior = base.as_ref().and_then(|s| s.worlds.iter().find(|w| w.name == name));
+            WorldInfo {
+                dimension: prior.map_or_else(|| "minecraft:overworld".to_owned(), |w| w.dimension.clone()),
+                spawn: prior.map_or([0, 0, 0], |w| w.spawn),
+                tile_bounds: lod0_bounds(out, &name),
+                name,
+            }
+        })
+        .collect();
+
+    let format = match &base {
+        Some(s) => s.format.clone(),
+        None if has_png_tiles(out) => "png".to_owned(),
+        None => "webp".to_owned(),
+    };
+    Settings {
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        tile_size: TILE_SIZE,
+        max_lod: base.as_ref().map_or(DEFAULT_MAX_LOD, |s| s.max_lod),
+        format,
+        worlds,
+        ui: base.map_or(serde_json::Value::Null, |s| s.ui),
+    }
+}
+
+/// True if any world's lod-0 directory holds a PNG tile.
+fn has_png_tiles(out: &Path) -> bool {
+    let Ok(worlds) = fs::read_dir(out.join("tiles")) else { return false };
+    worlds.flatten().any(|w| {
+        fs::read_dir(w.path().join("0"))
+            .map(|tiles| tiles.flatten().any(|t| t.file_name().to_str().is_some_and(|n| n.ends_with(".png"))))
+            .unwrap_or(false)
+    })
+}
