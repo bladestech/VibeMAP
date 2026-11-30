@@ -44,8 +44,8 @@ Peak throughput: ~62,000 chunks/s (WebP, default config).
 - Warm cache only. A cold-cache run is bounded by reading 1.4 GB (≈0.5–0.7 s on this NVMe).
 - The tools do not do identical work: squaremap renders inside the server JVM through Paper's chunk
   system; VibeMAP reads region files directly in a separate native process.
-- Parallel tile writes appear to contend on this Windows machine (likely real-time AV scanning of
-  new files); single-threaded CPU cost is ~4× lower than the 12-thread wall-time suggests.
+- ~~Parallel tile writes appear to contend on this Windows machine.~~ Disproved later the same day:
+  writes cost ~0.17 s wall; the pass is CPU-bound (see below).
 
 ## 2026-12-01 (later): where the time goes, and I/O fixes
 
