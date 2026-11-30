@@ -1,0 +1,13 @@
+/target
+/target-*
+**/node_modules
+/web/dist
+/plugin/build
+/plugin/.gradle
+/out
+*.mca
+*.mcc
+/bench/worlds
+/bench/results/*.raw
+.idea
+.vscode

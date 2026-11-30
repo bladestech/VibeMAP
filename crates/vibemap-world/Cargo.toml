@@ -1,0 +1,11 @@
+[package]
+name = "vibemap-world"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+vibemap-nbt.workspace = true
+vibemap-palette.workspace = true
+thiserror.workspace = true

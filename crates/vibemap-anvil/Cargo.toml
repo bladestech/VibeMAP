@@ -1,0 +1,12 @@
+[package]
+name = "vibemap-anvil"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+memmap2.workspace = true
+flate2.workspace = true
+lz4_flex.workspace = true
+thiserror.workspace = true

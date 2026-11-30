@@ -1,0 +1,29 @@
+[package]
+name = "vibemap"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "vibemap"
+path = "src/main.rs"
+
+[dependencies]
+vibemap-nbt.workspace = true
+vibemap-anvil.workspace = true
+vibemap-palette.workspace = true
+vibemap-world.workspace = true
+vibemap-render.workspace = true
+vibemap-markers.workspace = true
+vibemap-web.workspace = true
+rayon.workspace = true
+tokio.workspace = true
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+parking_lot.workspace = true
+rustc-hash.workspace = true
