@@ -74,6 +74,7 @@ Fixes:
 
 Against squaremap's ~21 s that is **~9.5× (default) to ~11× (no heights)**.
 
-Remaining big lever: inflate itself. Intel ISA-L is typically ~1.5–2.5× faster than libdeflate on
-x86 but needs the `nasm` assembler to build. For server owners, Paper's
+Intel ISA-L was then measured on the same chunks (quiet machine, 3 runs): **31.3 µs/chunk vs
+libdeflate's 23.3** (zlib-rs 36.4). ISA-L's strengths are compression and large streams; for small
+zlib chunks libdeflate is faster, so ISA-L was not adopted. For server owners, Paper's
 `region-file-compression=lz4` makes chunk decompression several times cheaper (larger files).

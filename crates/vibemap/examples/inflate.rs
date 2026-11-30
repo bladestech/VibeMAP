@@ -47,4 +47,6 @@ fn main() {
     }
     let e = t.elapsed();
     println!("zune-inflate   : {:?}  {:.0} MB/s out  {:.1} us/chunk", e, total as f64 / e.as_secs_f64() / 1e6, e.as_secs_f64() * 1e6 / payloads.len() as f64);
+    // Intel ISA-L (isal-rs) was also measured on 2026-12-01: 31.3 us/chunk vs libdeflate's
+    // 23.3 us/chunk, so it was dropped (it also needs nasm + the MSVC environment to build).
 }
