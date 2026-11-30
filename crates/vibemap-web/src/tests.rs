@@ -1,0 +1,579 @@
+//! Tests use the real router over a loopback socket and a minimal hand-written HTTP/1.1 client.
+
+use super::*;
+use std::path::PathBuf;
+use std::time::Duration;
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+
+// ---------------------------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------------------------
+
+struct TempDir(PathBuf);
+
+impl TempDir {
+    fn new(name: &str) -> Self {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!("vibemap-web-{name}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&path).expect("create temp dir");
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn settings() -> Settings {
+    Settings {
+        version: "test".into(),
+        tile_size: 512,
+        max_lod: 6,
+        format: "webp".into(),
+        worlds: vec![
+            WorldInfo {
+                name: "world".into(),
+                dimension: "minecraft:overworld".into(),
+                spawn: [0, 64, 0],
+                tile_bounds: Some([-1, -1, 0, 0]),
+            },
+            WorldInfo {
+                name: "nether.x-y_1".into(),
+                dimension: "minecraft:the_nether".into(),
+                spawn: [-5, 70, 9],
+                tile_bounds: None,
+            },
+        ],
+        ui: serde_json::json!({ "title": "Test" }),
+    }
+}
+
+fn player(name: &str) -> Player {
+    Player {
+        uuid: "00000000-0000-0000-0000-000000000001".into(),
+        name: name.into(),
+        world: "world".into(),
+        x: -1.5,
+        y: 64.0,
+        z: 3.25,
+        yaw: 90.0,
+        health: 20.0,
+        armor: 0.0,
+    }
+}
+
+/// Builds state rooted at `dir`, with a tile fixture and a secret file just above `tiles/`.
+fn state_with_tiles(dir: &TempDir) -> Arc<AppState> {
+    let tiles = dir.0.join("tiles").join("world").join("0");
+    std::fs::create_dir_all(&tiles).unwrap();
+    std::fs::write(tiles.join("0_0.webp"), b"RIFF-fake-webp-bytes").unwrap();
+    std::fs::write(tiles.join("-1_-2.png"), b"\x89PNG-fake").unwrap();
+    std::fs::write(dir.0.join("secret.webp"), b"TOP SECRET").unwrap();
+    AppState::new(dir.0.clone(), settings(), MarkerStore::new())
+}
+
+// ---------------------------------------------------------------------------------------------
+// Minimal HTTP/1.1 client
+// ---------------------------------------------------------------------------------------------
+
+struct Conn {
+    reader: BufReader<TcpStream>,
+    status: u16,
+    headers: Vec<(String, String)>,
+    chunked: bool,
+    content_length: Option<usize>,
+}
+
+impl Conn {
+    async fn open(addr: SocketAddr, path: &str, extra: &[(&str, &str)]) -> Conn {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        let mut req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n");
+        for (k, v) in extra {
+            req.push_str(&format!("{k}: {v}\r\n"));
+        }
+        req.push_str("\r\n");
+        stream.write_all(req.as_bytes()).await.unwrap();
+
+        let mut reader = BufReader::new(stream);
+        let mut line = String::new();
+        reader.read_line(&mut line).await.unwrap();
+        let status: u16 = line.split_whitespace().nth(1).expect("status code").parse().unwrap();
+
+        let mut headers = Vec::new();
+        loop {
+            line.clear();
+            reader.read_line(&mut line).await.unwrap();
+            let t = line.trim_end();
+            if t.is_empty() {
+                break;
+            }
+            if let Some((k, v)) = t.split_once(':') {
+                headers.push((k.trim().to_ascii_lowercase(), v.trim().to_owned()));
+            }
+        }
+        let chunked = headers.iter().any(|(k, v)| k == "transfer-encoding" && v.contains("chunked"));
+        let content_length = headers
+            .iter()
+            .find(|(k, _)| k == "content-length")
+            .and_then(|(_, v)| v.parse().ok());
+        Conn { reader, status, headers, chunked, content_length }
+    }
+
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
+    /// Next piece of body. Decodes chunked framing; returns None at end of body.
+    async fn next_piece(&mut self) -> Option<Vec<u8>> {
+        if self.chunked {
+            let mut line = String::new();
+            if self.reader.read_line(&mut line).await.ok()? == 0 {
+                return None;
+            }
+            let size = usize::from_str_radix(line.trim().split(';').next()?, 16).ok()?;
+            if size == 0 {
+                return None;
+            }
+            let mut buf = vec![0u8; size];
+            self.reader.read_exact(&mut buf).await.ok()?;
+            let mut crlf = [0u8; 2];
+            self.reader.read_exact(&mut crlf).await.ok()?;
+            Some(buf)
+        } else {
+            let mut buf = vec![0u8; 4096];
+            let n = self.reader.read(&mut buf).await.ok()?;
+            if n == 0 {
+                return None;
+            }
+            buf.truncate(n);
+            Some(buf)
+        }
+    }
+
+    async fn body(&mut self) -> Vec<u8> {
+        let mut out = Vec::new();
+        if let (false, Some(n)) = (self.chunked, self.content_length) {
+            out.resize(n, 0);
+            self.reader.read_exact(&mut out).await.unwrap();
+            return out;
+        }
+        while let Some(piece) = self.next_piece().await {
+            out.extend_from_slice(&piece);
+        }
+        out
+    }
+}
+
+struct Resp {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: Vec<u8>,
+}
+
+impl Resp {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+}
+
+async fn get(addr: SocketAddr, path: &str, extra: &[(&str, &str)]) -> Resp {
+    let mut c = Conn::open(addr, path, extra).await;
+    let body = c.body().await;
+    Resp { status: c.status, headers: c.headers, body }
+}
+
+/// Starts `app` on an ephemeral loopback port.
+async fn spawn(app: Router) -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    addr
+}
+
+/// Reads SSE pieces until `needle` appears; returns everything read so far.
+async fn read_sse_until(c: &mut Conn, needle: &str) -> String {
+    let fut = async {
+        let mut acc = String::new();
+        loop {
+            let piece = c.next_piece().await.expect("stream ended before expected event");
+            acc.push_str(&String::from_utf8_lossy(&piece));
+            if acc.contains(needle) {
+                return acc;
+            }
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(5), fut)
+        .await
+        .unwrap_or_else(|_| panic!("timed out waiting for {needle:?}"))
+}
+
+// ---------------------------------------------------------------------------------------------
+// Pure helpers
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn world_names() {
+    assert!(valid_world("world"));
+    assert!(valid_world("nether.x-y_1"));
+    assert!(!valid_world(""));
+    assert!(!valid_world("."));
+    assert!(!valid_world(".."));
+    assert!(!valid_world("a..b"));
+    assert!(!valid_world("a/b"));
+    assert!(!valid_world("a\\b"));
+    assert!(!valid_world("a b"));
+    assert!(!valid_world("%2e"));
+}
+
+#[test]
+fn lod_bounds() {
+    assert_eq!(parse_lod("0"), Some(0));
+    assert_eq!(parse_lod("6"), Some(6));
+    assert_eq!(parse_lod("32"), Some(32));
+    assert_eq!(parse_lod("33"), None);
+    assert_eq!(parse_lod("-1"), None);
+    assert_eq!(parse_lod("+1"), None);
+    assert_eq!(parse_lod(""), None);
+    assert_eq!(parse_lod("1x"), None);
+    assert_eq!(parse_lod("99999999999999999999"), None);
+}
+
+#[test]
+fn tile_file_names() {
+    assert!(valid_tile_file("0_0.webp"));
+    assert!(valid_tile_file("-1_-2.png"));
+    assert!(valid_tile_file("123_-45.webp"));
+    assert!(!valid_tile_file("0_0.jpg"));
+    assert!(!valid_tile_file("0_0"));
+    assert!(!valid_tile_file("_0.webp"));
+    assert!(!valid_tile_file("0_.webp"));
+    assert!(!valid_tile_file("0-0.webp"));
+    assert!(!valid_tile_file("0_0_0.webp"));
+    assert!(!valid_tile_file("0_0.webp.png"));
+    assert!(!valid_tile_file("--1_0.webp"));
+    assert!(!valid_tile_file("../0_0.webp"));
+    assert!(!valid_tile_file(""));
+}
+
+#[test]
+fn etag_header_matching() {
+    let mut h = HeaderMap::new();
+    assert!(!etag_matches(&h, "\"1-a\""));
+    h.insert(header::IF_NONE_MATCH, HeaderValue::from_static("\"0-1\", \"1-a\""));
+    assert!(etag_matches(&h, "\"1-a\""));
+    assert!(!etag_matches(&h, "\"1-b\""));
+    h.insert(header::IF_NONE_MATCH, HeaderValue::from_static("W/\"1-a\""));
+    assert!(etag_matches(&h, "\"1-a\""));
+    h.insert(header::IF_NONE_MATCH, HeaderValue::from_static("*"));
+    assert!(etag_matches(&h, "\"anything\""));
+}
+
+#[test]
+fn publish_without_receivers_does_not_panic() {
+    let dir = TempDir::new("noreceivers");
+    let state = state_with_tiles(&dir);
+    state.publish(LiveEvent::Players(vec![player("nobody")]));
+}
+
+// ---------------------------------------------------------------------------------------------
+// HTTP: JSON endpoints
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn settings_json() {
+    let dir = TempDir::new("settings");
+    let state = state_with_tiles(&dir);
+    let addr = spawn(router(state)).await;
+
+    let resp = get(addr, "/api/settings", &[]).await;
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.header("content-type"), Some("application/json"));
+    let parsed: Settings = serde_json::from_slice(&resp.body).unwrap();
+    assert_eq!(parsed.tile_size, 512);
+    assert_eq!(parsed.max_lod, 6);
+    assert_eq!(parsed.worlds.len(), 2);
+    assert_eq!(parsed.worlds[0].tile_bounds, Some([-1, -1, 0, 0]));
+    assert_eq!(parsed.ui["title"], "Test");
+}
+
+#[tokio::test]
+async fn players_endpoint_and_update() {
+    let dir = TempDir::new("players");
+    let state = state_with_tiles(&dir);
+    state.players.write().push(player("Alex"));
+    let addr = spawn(router(state)).await;
+
+    let resp = get(addr, "/api/players", &[]).await;
+    assert_eq!(resp.status, 200);
+    let players: Vec<Player> = serde_json::from_slice(&resp.body).unwrap();
+    assert_eq!(players.len(), 1);
+    assert_eq!(players[0].name, "Alex");
+    assert_eq!(players[0].z, 3.25);
+}
+
+#[tokio::test]
+async fn markers_endpoint() {
+    let dir = TempDir::new("markers");
+    let addr = spawn(router(state_with_tiles(&dir))).await;
+    let resp = get(addr, "/api/markers/world", &[]).await;
+    assert_eq!(resp.status, 200);
+    let snap: vibemap_markers::WorldMarkers = serde_json::from_slice(&resp.body).unwrap();
+    assert!(snap.layers.is_empty());
+}
+
+#[tokio::test]
+async fn widgets_endpoint() {
+    let dir = TempDir::new("widgets");
+    let addr = spawn(router(state_with_tiles(&dir))).await;
+    let resp = get(addr, "/api/widgets", &[]).await;
+    assert_eq!(resp.status, 200);
+    let widgets: Vec<vibemap_markers::Widget> = serde_json::from_slice(&resp.body).unwrap();
+    assert!(widgets.is_empty());
+}
+
+// ---------------------------------------------------------------------------------------------
+// HTTP: tiles
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn tile_200_304_404() {
+    let dir = TempDir::new("tile-ok");
+    let addr = spawn(router(state_with_tiles(&dir))).await;
+
+    let resp = get(addr, "/tiles/world/0/0_0.webp", &[]).await;
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body, b"RIFF-fake-webp-bytes");
+    assert_eq!(resp.header("content-type"), Some("image/webp"));
+    assert_eq!(resp.header("cache-control"), Some("public, max-age=60"));
+    let etag = resp.header("etag").expect("etag").to_owned();
+    let expected_len = b"RIFF-fake-webp-bytes".len();
+    assert!(etag.starts_with(&format!("\"{expected_len}-")) && etag.ends_with('"'), "etag was {etag}");
+
+    // Matching If-None-Match: 304 with no body.
+    let resp = get(addr, "/tiles/world/0/0_0.webp", &[("If-None-Match", etag.as_str())]).await;
+    assert_eq!(resp.status, 304);
+    assert!(resp.body.is_empty());
+    assert_eq!(resp.header("etag"), Some(etag.as_str()));
+
+    // Stale validator: full response again.
+    let resp = get(addr, "/tiles/world/0/0_0.webp", &[("If-None-Match", "\"0-0\"")]).await;
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body, b"RIFF-fake-webp-bytes");
+
+    // Missing tile: 404 with empty body.
+    let resp = get(addr, "/tiles/world/0/1_1.webp", &[]).await;
+    assert_eq!(resp.status, 404);
+    assert!(resp.body.is_empty());
+}
+
+#[tokio::test]
+async fn tile_negative_coords_png_and_lod_dir() {
+    let dir = TempDir::new("tile-png");
+    let addr = spawn(router(state_with_tiles(&dir))).await;
+    let resp = get(addr, "/tiles/world/0/-1_-2.png", &[]).await;
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.header("content-type"), Some("image/png"));
+    assert_eq!(resp.body, b"\x89PNG-fake");
+}
+
+#[tokio::test]
+async fn tile_is_not_gzipped() {
+    let dir = TempDir::new("tile-gzip");
+    let addr = spawn(router(state_with_tiles(&dir))).await;
+    let resp = get(addr, "/tiles/world/0/0_0.webp", &[("Accept-Encoding", "gzip")]).await;
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.header("content-encoding"), None);
+    assert_eq!(resp.body, b"RIFF-fake-webp-bytes");
+}
+
+#[tokio::test]
+async fn json_is_gzipped_when_accepted() {
+    let dir = TempDir::new("json-gzip");
+    let addr = spawn(router(state_with_tiles(&dir))).await;
+    let resp = get(addr, "/api/settings", &[("Accept-Encoding", "gzip")]).await;
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.header("content-encoding"), Some("gzip"));
+}
+
+#[tokio::test]
+async fn tile_rejects_bad_requests() {
+    let dir = TempDir::new("tile-reject");
+    let addr = spawn(router(state_with_tiles(&dir))).await;
+    let bad = [
+        // Traversal, literal and percent-encoded. `secret.webp` sits above `tiles/`.
+        "/tiles/world/0/../../../secret.webp",
+        "/tiles/world/0/..%2F..%2F..%2Fsecret.webp",
+        "/tiles/world/0/..%2f..%2f..%2fsecret.webp",
+        "/tiles/world/0/..%5C..%5C..%5Csecret.webp",
+        "/tiles/world/%2e%2e/0_0.webp",
+        "/tiles/%2e%2e/0/0_0.webp",
+        "/tiles/..%2F..%2Fsecret/0/0_0.webp",
+        "/tiles/world/0%2F..%2F..%2Fsecret.webp/0_0.webp",
+        // Unknown or malformed world.
+        "/tiles/unknown/0/0_0.webp",
+        "/tiles/wor%20ld/0/0_0.webp",
+        // Bad lod.
+        "/tiles/world/33/0_0.webp",
+        "/tiles/world/-1/0_0.webp",
+        "/tiles/world/+1/0_0.webp",
+        "/tiles/world/%2e%2e/0_0.webp",
+        // Bad file names.
+        "/tiles/world/0/0_0.jpg",
+        "/tiles/world/0/abc.webp",
+        "/tiles/world/0/0_0_0.webp",
+        "/tiles/world/0/0_0.webp.png",
+        "/tiles/world/0/.webp",
+        // Wrong depth.
+        "/tiles/world/0/0_0.webp/extra",
+        "/tiles/world/0_0.webp",
+    ];
+    for path in bad {
+        let resp = get(addr, path, &[]).await;
+        assert_eq!(resp.status, 404, "{path} should be rejected");
+        assert!(resp.body.is_empty(), "{path} returned a body");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// HTTP: embedded UI
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn spa_fallback_and_404s() {
+    let dir = TempDir::new("spa");
+    let addr = spawn(router(state_with_tiles(&dir))).await;
+
+    let root = get(addr, "/", &[]).await;
+    assert_eq!(root.status, 200);
+    assert!(root.header("content-type").unwrap_or("").starts_with("text/html"));
+    assert_eq!(root.header("cache-control"), Some("no-cache"));
+
+    let deep = get(addr, "/some/client/route", &[]).await;
+    assert_eq!(deep.status, 200);
+    assert_eq!(deep.body, root.body);
+
+    assert_eq!(get(addr, "/missing.js", &[]).await.status, 404);
+    assert_eq!(get(addr, "/assets/nope-abc123.js", &[]).await.status, 404);
+    assert_eq!(get(addr, "/api/nope", &[]).await.status, 404);
+    assert_eq!(get(addr, "/tiles/nope", &[]).await.status, 404);
+    assert_eq!(get(addr, "/..%2F..%2Fsecret", &[]).await.status, 404);
+}
+
+#[tokio::test]
+async fn cors_header_only_when_enabled() {
+    let dir = TempDir::new("cors");
+    let state = state_with_tiles(&dir);
+    let stop = Arc::new(watch::channel(false).0);
+
+    let open = spawn(app(state.clone(), stop.clone(), true)).await;
+    let resp = get(open, "/api/settings", &[]).await;
+    assert_eq!(resp.header("access-control-allow-origin"), Some("*"));
+
+    let closed = spawn(router(state)).await;
+    let resp = get(closed, "/api/settings", &[]).await;
+    assert_eq!(resp.header("access-control-allow-origin"), None);
+}
+
+// ---------------------------------------------------------------------------------------------
+// HTTP: SSE
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn sse_sends_players_then_published_events() {
+    let dir = TempDir::new("sse");
+    let state = state_with_tiles(&dir);
+    state.players.write().push(player("Initial"));
+    let addr = spawn(router(state.clone())).await;
+
+    let mut c = Conn::open(addr, "/api/live", &[]).await;
+    assert_eq!(c.status, 200);
+    assert_eq!(c.header("content-type"), Some("text/event-stream"));
+
+    let first = read_sse_until(&mut c, "event: players").await;
+    assert!(first.contains("\"name\":\"Initial\""), "initial snapshot was {first}");
+
+    state.publish(LiveEvent::Players(vec![player("Steve")]));
+    let next = read_sse_until(&mut c, "\"name\":\"Steve\"").await;
+    assert!(next.contains("event: players"), "event name missing in {next}");
+    assert!(!next.contains("\"Players\""), "outer tag leaked into payload: {next}");
+
+    state.publish(LiveEvent::Tiles { world: "world".into(), tiles: vec![(0, 1, -2)], version: 7 });
+    let tiles = read_sse_until(&mut c, "\"version\":7").await;
+    assert!(tiles.contains("event: tiles"), "tiles event missing in {tiles}");
+    assert!(tiles.contains(r#"data: {"world":"world","tiles":[[0,1,-2]],"version":7}"#), "{tiles}");
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn sse_lagged_receiver_gets_resync() {
+    let dir = TempDir::new("sse-lag");
+    let state = state_with_tiles(&dir);
+    let addr = spawn(router(state.clone())).await;
+
+    let mut c = Conn::open(addr, "/api/live", &[]).await;
+    read_sse_until(&mut c, "event: players").await;
+
+    // Single-threaded runtime: nothing drains the subscriber while we publish, so it lags.
+    for _ in 0..1100 {
+        state.publish(LiveEvent::Players(Vec::new()));
+    }
+    let seen = read_sse_until(&mut c, "event: resync").await;
+    assert!(seen.contains("data: {}"), "resync data was {seen}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Static export
+// ---------------------------------------------------------------------------------------------
+
+#[test]
+fn static_write_players_is_atomic_and_overwrites() {
+    let dir = TempDir::new("export-players");
+    let state = state_with_tiles(&dir);
+
+    state.players.write().push(player("First"));
+    static_export::write_players(&state).unwrap();
+    state.players.write().clear();
+    state.players.write().push(player("Second"));
+    static_export::write_players(&state).unwrap();
+
+    let text = std::fs::read_to_string(dir.0.join("players.json")).unwrap();
+    let players: Vec<Player> = serde_json::from_str(&text).unwrap();
+    assert_eq!(players.len(), 1);
+    assert_eq!(players[0].name, "Second");
+    assert!(!dir.0.join("players.json.tmp").exists(), "tmp file left behind");
+}
+
+#[test]
+fn static_write_all_rejects_unsafe_world_names_before_writing() {
+    let dir = TempDir::new("export-bad");
+    let mut s = settings();
+    s.worlds[0].name = "../escape".into();
+    let state = AppState::new(dir.0.clone(), s, MarkerStore::new());
+
+    let err = static_export::write_all(&state).unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+    assert!(!dir.0.join("settings.json").exists());
+    assert!(!dir.0.join("escape.json").exists());
+}
+
+#[test]
+fn static_write_all_writes_every_file() {
+    let dir = TempDir::new("export-all");
+    let state = state_with_tiles(&dir);
+    static_export::write_all(&state).unwrap();
+
+    let settings_back: Settings =
+        serde_json::from_str(&std::fs::read_to_string(dir.0.join("settings.json")).unwrap()).unwrap();
+    assert_eq!(settings_back.worlds.len(), 2);
+    assert!(dir.0.join("markers").join("world.json").is_file());
+    assert!(dir.0.join("markers").join("nether.x-y_1.json").is_file());
+    assert!(dir.0.join("widgets.json").is_file());
+    assert!(dir.0.join("players.json").is_file());
+}
