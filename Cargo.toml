@@ -19,6 +19,7 @@ vibemap-markers = { path = "crates/vibemap-markers" }
 vibemap-web = { path = "crates/vibemap-web" }
 
 libdeflater = "1.26.1"
+zune-inflate = { version = "0.2.54", default-features = false, features = ["zlib"] }
 flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "safe-decode"] }
 rustc-hash = "2.1.3"

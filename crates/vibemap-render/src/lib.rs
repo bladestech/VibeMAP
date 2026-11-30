@@ -642,6 +642,8 @@ pub struct RegionRenderer {
     decoder: ChunkDecoder,
     decompressor: Decompressor,
     nbt: Vec<u8>,
+    /// Reused whole-file buffer for buffered region reads.
+    region_buf: Vec<u8>,
     chunk: Chunk,
     cols: [Column; 256],
     /// Bottom-row heights of each local column's most recent rendered chunk. During a full
@@ -667,6 +669,7 @@ impl RegionRenderer {
             opts,
             decompressor: Decompressor::new(),
             nbt: Vec::new(),
+            region_buf: Vec::new(),
             chunk: Chunk::default(),
             cols: [Column::default(); 256],
             bottom: [[0; 16]; 32],
@@ -950,11 +953,30 @@ impl RegionRenderer {
     ) -> Result<usize> {
         self.errors = 0;
         let heights = heights.filter(|_| self.opts.heights);
-        let region = open_region(region_dir, rx, rz)?;
-        match only {
+        // Full (or large partial) renders read the whole region file in one sequential read;
+        // small partial renders use per-chunk positioned reads.
+        let buffered = only.is_none_or(|l| l.len() > 64);
+        let region = if buffered {
+            let path = region_dir.join(format!("r.{rx}.{rz}.mca"));
+            if path.is_file() {
+                Some(Region::open_buffered(&path, std::mem::take(&mut self.region_buf))?)
+            } else {
+                None
+            }
+        } else {
+            open_region(region_dir, rx, rz)?
+        };
+        let res = match only {
             None => self.render_full(region_dir, rx, rz, region.as_ref(), tile, heights),
             Some(list) => self.render_partial(region_dir, rx, rz, region.as_ref(), list, tile, heights),
+        };
+        if let Some(r) = region {
+            let buf = r.into_buffer();
+            if buf.capacity() > 0 {
+                self.region_buf = buf;
+            }
         }
+        res
     }
 
     fn render_full(

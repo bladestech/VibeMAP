@@ -99,6 +99,9 @@ struct Outcome {
     hquarter: Option<HeightImage>,
 }
 
+/// Summed per-region render (decode + walk) time across threads, for the pass phases log.
+static RENDER_NS: AtomicU64 = AtomicU64::new(0);
+
 pub struct Engine {
     pool: rayon::ThreadPool,
     palette: Arc<Palette>,
@@ -301,7 +304,14 @@ impl Engine {
 
         let t = Instant::now();
         state.save().with_context(|| format!("saving render state {}", state.path().display()))?;
+        let (enc_ns, write_ns, files) = vibemap_render::encode::take_io_stats();
+        let render_cpu_ns = RENDER_NS.swap(0, Ordering::Relaxed);
         tracing::info!(
+            render_cpu_ms = render_cpu_ns / 1_000_000,
+            encode_cpu_ms = enc_ns / 1_000_000,
+            write_cpu_ms = write_ns / 1_000_000,
+            files,
+            write_us_per_file = write_ns.checked_div(files).unwrap_or(0) / 1000,
             render_ms = t_render.as_millis() as u64,
             pyramid_ms = t_pyramid.as_millis() as u64,
             state_ms = t.elapsed().as_millis() as u64,
@@ -367,6 +377,7 @@ impl Engine {
             }
         }
 
+        let t_render = Instant::now();
         let result = match &partial {
             Some(stale) => w.rr.render_region_with_heights(
                 region_dir,
@@ -381,6 +392,7 @@ impl Engine {
                 w.rr.render_region_with_heights(region_dir, pos.x, pos.z, None, &mut w.tile, heights.then_some(&mut w.htile))
             }
         };
+        RENDER_NS.fetch_add(t_render.elapsed().as_nanos() as u64, Ordering::Relaxed);
         let chunks = match result {
             Ok(n) => n,
             Err(e) => {

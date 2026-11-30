@@ -39,4 +39,12 @@ fn main() {
     }
     let e = t.elapsed();
     println!("libdeflate     : {:?}  {:.0} MB/s out  {:.1} us/chunk", e, total as f64 / e.as_secs_f64() / 1e6, e.as_secs_f64() * 1e6 / payloads.len() as f64);
+    let t = Instant::now();
+    let mut total = 0;
+    for p in &payloads {
+        let mut d = zune_inflate::DeflateDecoder::new_with_options(p, zune_inflate::DeflateOptions::default().set_size_hint(1 << 17));
+        total += d.decode_zlib().unwrap().len();
+    }
+    let e = t.elapsed();
+    println!("zune-inflate   : {:?}  {:.0} MB/s out  {:.1} us/chunk", e, total as f64 / e.as_secs_f64() / 1e6, e.as_secs_f64() * 1e6 / payloads.len() as f64);
 }

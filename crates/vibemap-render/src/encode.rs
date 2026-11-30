@@ -251,7 +251,7 @@ pub fn write_tile(path: &Path, img: &Image, fmt: Format) -> Result<()> {
     }
     ENC_BUF.with(|cell| {
         let mut buf = cell.borrow_mut();
-        encode(img, fmt, &mut buf)?;
+        timed(&ENCODE_NS, || encode(img, fmt, &mut buf))?;
         write_atomic(path, &buf)
     })
 }
@@ -332,7 +332,7 @@ pub fn write_height_tile(path: &Path, img: &HeightImage) -> Result<()> {
     }
     HEIGHT_ENC_BUF.with(|cell| -> Result<()> {
         let mut buf = cell.borrow_mut();
-        encode_height(img, &mut buf)?;
+        timed(&ENCODE_NS, || encode_height(img, &mut buf))?;
         write_atomic(path, &buf)
     })
 }
@@ -351,7 +351,31 @@ pub fn remove_tile(path: &Path) -> Result<()> {
     remove_if_exists(path).map_err(Into::into)
 }
 
+/// Cumulative time (nanoseconds, summed over all threads) spent encoding tiles and writing them
+/// to disk since the last [`take_io_stats`]. Cheap relaxed atomics: one update per tile.
+static ENCODE_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static WRITE_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FILES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Per-stage I/O statistics: (encode ns, write ns, files written), reset on read.
+pub fn take_io_stats() -> (u64, u64, u64) {
+    use std::sync::atomic::Ordering::Relaxed;
+    (ENCODE_NS.swap(0, Relaxed), WRITE_NS.swap(0, Relaxed), FILES.swap(0, Relaxed))
+}
+
+fn timed<T>(counter: &std::sync::atomic::AtomicU64, f: impl FnOnce() -> T) -> T {
+    let t = std::time::Instant::now();
+    let r = f();
+    counter.fetch_add(t.elapsed().as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+    r
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
+    FILES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    timed(&WRITE_NS, || write_atomic_inner(path, bytes))
+}
+
+fn write_atomic_inner(path: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
         fs::create_dir_all(dir)?;
     }

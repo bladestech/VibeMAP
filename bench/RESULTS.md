@@ -46,3 +46,34 @@ Peak throughput: ~62,000 chunks/s (WebP, default config).
   system; VibeMAP reads region files directly in a separate native process.
 - Parallel tile writes appear to contend on this Windows machine (likely real-time AV scanning of
   new files); single-threaded CPU cost is ~4× lower than the 12-thread wall-time suggests.
+
+## 2026-12-01 (later): where the time goes, and I/O fixes
+
+Per-stage CPU counters (summed over threads) on the full world showed the earlier "Windows file
+writes" theory was wrong: tile writes do slow down ~4× under parallel load (0.9 → 4 ms per file),
+but total only ~0.17 s of wall time. The pass is **CPU-bound on the 6 physical cores**:
+
+| threads | 2 | 4 | 6 | 8 | 10 | 12 |
+|---|---|---|---|---|---|---|
+| wall (s) | 6.25 | 3.68 | 2.78 | 2.51 | 2.39 | 2.42 |
+
+SMT adds only ~15%; summed CPU already rises ~28% at 6 threads (all-core turbo, shared L3).
+Single-core profile: zlib inflate ≈ 65% of CPU.
+
+Fixes:
+- zlib/gzip inflate via **libdeflate** (whole-buffer) instead of streaming zlib-rs: 36.5 → 23.5
+  µs/chunk in isolation.
+- **Buffered region reads**: one sequential read per region file instead of two positioned reads
+  per chunk (small partial renders keep positioned reads).
+
+| config | before | after |
+|---|---|---|
+| default (WebP, heights, 7 lods), 12 threads | 2.42 s | **2.21 s** |
+| no heights | 2.12 s | **1.92 s** |
+| single thread | 12.0 s | **10.3 s** |
+
+Against squaremap's ~21 s that is **~9.5× (default) to ~11× (no heights)**.
+
+Remaining big lever: inflate itself. Intel ISA-L is typically ~1.5–2.5× faster than libdeflate on
+x86 but needs the `nasm` assembler to build. For server owners, Paper's
+`region-file-compression=lz4` makes chunk decompression several times cheaper (larger files).

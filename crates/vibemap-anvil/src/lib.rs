@@ -14,7 +14,7 @@
 #![forbid(unsafe_code)]
 
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -93,6 +93,9 @@ pub struct Region {
     file: File,
     /// File length at open time. The file may shrink later, so reads are still checked.
     len: u64,
+    /// Whole file contents when opened with [`Region::open_buffered`]: chunks are sliced from
+    /// memory with no per-chunk syscalls.
+    mem: Option<Vec<u8>>,
     locations: [u32; 1024],
     timestamps: [u32; 1024],
 }
@@ -167,7 +170,7 @@ impl Region {
         let mut locations = [0u32; 1024];
         let mut timestamps = [0u32; 1024];
         if len == 0 {
-            return Ok(Self { pos, path: path.to_path_buf(), file, len, locations, timestamps });
+            return Ok(Self { pos, path: path.to_path_buf(), file, len, mem: None, locations, timestamps });
         }
         if len < HEADER_LEN as u64 {
             return Err(AnvilError::TruncatedHeader);
@@ -186,7 +189,27 @@ impl Region {
         for (i, slot) in timestamps.iter_mut().enumerate() {
             *slot = be_u32_at(&header, SECTOR_LEN + i * 4);
         }
-        Ok(Self { pos, path: path.to_path_buf(), file, len, locations, timestamps })
+        Ok(Self { pos, path: path.to_path_buf(), file, len, mem: None, locations, timestamps })
+    }
+
+    /// Open and read the whole file into `buf` (reused, cleared first) with one sequential read.
+    /// Much cheaper than per-chunk positioned reads when most chunks will be read. Reclaim the
+    /// buffer with [`Region::into_buffer`].
+    pub fn open_buffered(path: &Path, mut buf: Vec<u8>) -> Result<Self> {
+        let mut region = Self::open(path)?;
+        buf.clear();
+        // The header read may have moved the cursor (Windows seek_read does): rewind first.
+        // Read to EOF rather than the length at open: tolerate files growing meanwhile.
+        (&region.file).seek(io::SeekFrom::Start(0))?;
+        (&region.file).read_to_end(&mut buf)?;
+        region.len = buf.len() as u64;
+        region.mem = Some(buf);
+        Ok(region)
+    }
+
+    /// Take back the buffer passed to [`Region::open_buffered`] (empty Vec otherwise).
+    pub fn into_buffer(self) -> Vec<u8> {
+        self.mem.unwrap_or_default()
     }
 
     pub fn pos(&self) -> RegionPos { self.pos }
@@ -250,6 +273,20 @@ impl Region {
         if avail < 5 {
             return Err(AnvilError::OutOfBounds);
         }
+        if let Some(mem) = &self.mem {
+            // Buffered: slice the record straight out of memory.
+            let rec = &mem[start as usize..];
+            let len = u32::from_be_bytes([rec[0], rec[1], rec[2], rec[3]]) as usize;
+            if len < 1 || len > span - 4 || 4 + len > rec.len() {
+                return Err(AnvilError::OutOfBounds);
+            }
+            let comp = rec[4];
+            if comp & 0x80 == 0 {
+                dec.decompress(comp, &rec[5..4 + len], out)?;
+                return Ok(true);
+            }
+            return self.read_external(lx, lz, comp & 0x7F, dec, buf, out);
+        }
         // First read: up to one sector. It holds the length field and usually the whole record.
         let first = avail.min(SECTOR_LEN as u64) as usize;
         buf.clear();
@@ -276,8 +313,11 @@ impl Region {
             return Ok(true);
         }
 
-        // External chunk: the whole `c.<cx>.<cz>.mcc` file is the compressed payload.
-        let kind = comp & 0x7F;
+        self.read_external(lx, lz, comp & 0x7F, dec, buf, out)
+    }
+
+    /// External chunk: the whole `c.<cx>.<cz>.mcc` file is the compressed payload.
+    fn read_external(&self, lx: u32, lz: u32, kind: u8, dec: &mut Decompressor, buf: &mut Vec<u8>, out: &mut Vec<u8>) -> Result<bool> {
         let cx = i64::from(self.pos.x) * 32 + i64::from(lx);
         let cz = i64::from(self.pos.z) * 32 + i64::from(lz);
         let dir = self.path.parent().unwrap_or_else(|| Path::new("."));
@@ -293,7 +333,10 @@ impl Region {
 #[derive(Default)]
 pub struct Decompressor {
     scratch: Vec<u8>,
-    zlib: Option<flate2::Decompress>,
+    /// libdeflate state for zlib/gzip (whole-buffer inflate, ~1.5x faster than streaming zlib).
+    deflate: Option<libdeflater::Decompressor>,
+    /// Largest decompressed size seen so far; the next output buffer starts at least this big.
+    size_hint: usize,
 }
 
 impl Decompressor {
@@ -302,14 +345,7 @@ impl Decompressor {
     /// Decompress `data` with compression id `kind` (1..=4) into `out` (cleared first).
     pub fn decompress(&mut self, kind: u8, data: &[u8], out: &mut Vec<u8>) -> Result<()> {
         match kind {
-            1 => {
-                out.clear();
-                out.reserve(data.len().saturating_mul(4));
-                let mut dec = flate2::read::GzDecoder::new(data);
-                dec.read_to_end(out).map_err(|e| AnvilError::Decompress(e.to_string()))?;
-                Ok(())
-            }
-            2 => self.inflate_zlib(data, out),
+            1 | 2 => self.inflate(kind, data, out),
             3 => {
                 out.clear();
                 out.extend_from_slice(data);
@@ -320,30 +356,35 @@ impl Decompressor {
         }
     }
 
-    /// zlib inflate with a reused `flate2::Decompress` state.
-    fn inflate_zlib(&mut self, data: &[u8], out: &mut Vec<u8>) -> Result<()> {
-        let dec = self.zlib.get_or_insert_with(|| flate2::Decompress::new(true));
-        dec.reset(true);
-        out.clear();
-        out.reserve(data.len().saturating_mul(4).max(256));
+    /// Whole-buffer zlib (kind 2) or gzip (kind 1) inflate with libdeflate. The decompressed size
+    /// is unknown up front, so start from the largest size seen so far and double on overflow.
+    fn inflate(&mut self, kind: u8, data: &[u8], out: &mut Vec<u8>) -> Result<()> {
+        const MAX_OUT: usize = 64 << 20;
+        let dec = self.deflate.get_or_insert_with(libdeflater::Decompressor::new);
+        let mut cap = self.size_hint.max(data.len().saturating_mul(4)).max(64 << 10);
         loop {
-            let in_before = dec.total_in();
-            let out_before = dec.total_out();
-            let start = in_before as usize;
-            let status = dec
-                .decompress_vec(&data[start..], out, flate2::FlushDecompress::None)
-                .map_err(|e| AnvilError::Decompress(e.to_string()))?;
-            if matches!(status, flate2::Status::StreamEnd) {
-                return Ok(());
+            // Only the slack beyond the current length is zeroed, so reuse is cheap.
+            if out.len() < cap {
+                out.resize(cap, 0);
             }
-            let progressed = dec.total_in() != in_before || dec.total_out() != out_before;
-            if out.len() < out.capacity() && !progressed {
-                // Input exhausted with spare output room and no end of stream: truncated.
-                return Err(AnvilError::Decompress("truncated zlib stream".into()));
-            }
-            if out.len() == out.capacity() {
-                let grow = out.capacity().max(4096);
-                out.reserve(grow);
+            let res = if kind == 2 {
+                dec.zlib_decompress(data, &mut out[..cap])
+            } else {
+                dec.gzip_decompress(data, &mut out[..cap])
+            };
+            match res {
+                Ok(n) => {
+                    out.truncate(n);
+                    self.size_hint = self.size_hint.max(n);
+                    return Ok(());
+                }
+                Err(libdeflater::DecompressionError::InsufficientSpace) if cap < MAX_OUT => {
+                    cap = (cap * 2).min(MAX_OUT);
+                }
+                Err(e) => {
+                    out.clear();
+                    return Err(AnvilError::Decompress(e.to_string()));
+                }
             }
         }
     }
@@ -933,5 +974,25 @@ mod tests {
         let mut frame = Vec::new();
         push_lz4_block(&mut frame, 0x30, b"abcd", 4);
         assert!(matches!(dec.decompress(4, &frame, &mut out), Err(AnvilError::Decompress(_))));
+    }
+
+    #[test]
+    fn buffered_reads_match_positioned_reads() {
+        let dir = TempDir::new("buffered");
+        let payloads: Vec<Vec<u8>> = (0..5).map(|i| vec![i as u8; 3000 + i * 5000]).collect();
+        let entries: Vec<_> =
+            payloads.iter().enumerate().map(|(i, p)| (i as u32, 0u32, 1u32, record(2, &zlib_bytes(p)))).collect();
+        let path = dir.path().join("r.0.0.mca");
+        std::fs::write(&path, build_region(&entries)).unwrap();
+        let positioned = Region::open(&path).unwrap();
+        let buffered = Region::open_buffered(&path, Vec::new()).unwrap();
+        let mut dec = Decompressor::new();
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        for (i, p) in payloads.iter().enumerate() {
+            assert!(positioned.read_chunk(i as u32, 0, &mut dec, &mut a).unwrap());
+            assert!(buffered.read_chunk(i as u32, 0, &mut dec, &mut b).unwrap());
+            assert_eq!(&a, p);
+            assert_eq!(&b, p);
+        }
     }
 }
