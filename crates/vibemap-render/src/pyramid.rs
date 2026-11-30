@@ -5,7 +5,7 @@
 
 use crate::encode::{read_tile, write_tile, Format};
 use crate::{tile_path, Image, Result, TILE_SIZE};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
 
 /// Average the non-transparent pixels among `p` (alpha = mean alpha of those pixels).
@@ -76,33 +76,102 @@ pub fn parent(tx: i32, tz: i32) -> (i32, i32) {
     (tx.div_euclid(2), tz.div_euclid(2))
 }
 
-/// Rebuild lod 1..=max_lod tiles that are ancestors of the given lod-0 tiles. Each ancestor is
-/// rebuilt once even if several children changed. Reads children from disk.
-///
-/// Missing children count as transparent. A child that exists but is not 512×512 is treated
-/// as missing (it is corrupt or stale and will be re-rendered by the lod-0 pass).
-pub fn rebuild_ancestors(out: &Path, world: &str, changed: &[(i32, i32)], max_lod: u32, fmt: Format) -> Result<()> {
-    let mut current: BTreeSet<(i32, i32)> = changed.iter().copied().collect();
+/// Size of a quarter (one child's contribution to its parent): half a tile.
+const QUARTER_SIZE: u32 = TILE_SIZE / 2;
+
+/// The 256×256 quarter a tile contributes to its parent: `src` box-filtered by 2 (same rules as
+/// [`downscale_into`]). Malformed input (odd or wrong-sized) yields a zeroed `width/2 × height/2`
+/// image rather than a panic.
+pub fn downscale_half(src: &Image) -> Image {
+    let mut dst = Image::new(src.width / 2, src.height / 2);
+    downscale_into(src, &mut dst, 0, 0);
+    dst
+}
+
+/// Build a 512×512 parent tile from up to four 256×256 quarters, in order NW, NE, SW, SE, i.e.
+/// index `i` goes to `((i % 2) * 256, (i / 2) * 256)`. Missing quarters (and quarters of the
+/// wrong size) stay transparent.
+pub fn compose(quarters: [Option<&Image>; 4]) -> Image {
     let mut dst = Image::tile();
-    let size = TILE_SIZE;
+    let (q, dst_w) = (QUARTER_SIZE as usize, TILE_SIZE as usize);
+    let row_bytes = q * 4;
+    for (i, quarter) in quarters.into_iter().enumerate() {
+        let Some(src) = quarter else { continue };
+        if src.width != QUARTER_SIZE || src.height != QUARTER_SIZE || src.rgba.len() != q * q * 4 {
+            continue;
+        }
+        let (ox, oz) = ((i % 2) * q, (i / 2) * q);
+        for y in 0..q {
+            let s = &src.rgba[y * row_bytes..(y + 1) * row_bytes];
+            let d = ((oz + y) * dst_w + ox) * 4;
+            dst.rgba[d..d + row_bytes].copy_from_slice(s);
+        }
+    }
+    dst
+}
+
+/// True if any pixel of `img` has non-zero alpha.
+pub fn has_visible(img: &Image) -> bool {
+    img.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0)
+}
+
+/// Build and write one lod `lod` tile at `(px, pz)` from its four lod `lod-1` children.
+///
+/// A child found in `quarters` (its 256×256 quarter, already in memory) is used directly. Any
+/// other child is read from disk and downscaled; a missing child counts as transparent, and a
+/// child that is not 512×512 is treated as missing (corrupt or stale, re-rendered by lod 0).
+///
+/// Returns the parent's own quarter when `keep_quarter` is set and the parent has visible pixels,
+/// so the caller can build the next level without re-reading this tile. `write_tile` deletes
+/// fully transparent tiles, so `None` is also the correct disk state for them.
+pub fn rebuild_parent(
+    out: &Path,
+    world: &str,
+    lod: u32,
+    (px, pz): (i32, i32),
+    quarters: &HashMap<(i32, i32), Image>,
+    fmt: Format,
+    keep_quarter: bool,
+) -> Result<Option<Image>> {
+    let mut coords = [(0i32, 0i32); 4];
+    let mut loaded: [Option<Image>; 4] = [None, None, None, None];
+    for i in 0..4 {
+        let c = (px * 2 + (i % 2) as i32, pz * 2 + (i / 2) as i32);
+        coords[i] = c;
+        if !quarters.contains_key(&c) {
+            let path = tile_path(out, world, lod - 1, c.0, c.1, fmt.ext());
+            loaded[i] = read_tile(&path, fmt)?
+                .filter(|t| t.width == TILE_SIZE && t.height == TILE_SIZE)
+                .map(|t| downscale_half(&t));
+        }
+    }
+    let refs: [Option<&Image>; 4] = std::array::from_fn(|i| quarters.get(&coords[i]).or(loaded[i].as_ref()));
+    let parent_img = compose(refs);
+    write_tile(&tile_path(out, world, lod, px, pz, fmt.ext()), &parent_img, fmt)?;
+    if keep_quarter {
+        let q = downscale_half(&parent_img);
+        if has_visible(&q) {
+            return Ok(Some(q));
+        }
+    }
+    Ok(None)
+}
+
+/// Rebuild lod 1..=max_lod tiles that are ancestors of the given lod-0 tiles. Each ancestor is
+/// rebuilt once even if several children changed. Reads children from disk, sequentially.
+///
+/// The engine uses the in-memory, level-parallel variant; this is the disk-only reference
+/// implementation with the same output.
+pub fn rebuild_ancestors(out: &Path, world: &str, changed: &[(i32, i32)], max_lod: u32, fmt: Format) -> Result<()> {
+    let none = HashMap::new();
+    let mut current: BTreeSet<(i32, i32)> = changed.iter().copied().collect();
     for lod in 1..=max_lod {
         if current.is_empty() {
             break;
         }
         let parents: BTreeSet<(i32, i32)> = current.iter().map(|&(tx, tz)| parent(tx, tz)).collect();
-        for &(px_, pz) in &parents {
-            dst.rgba.fill(0);
-            for dz in 0..2u32 {
-                for dx in 0..2u32 {
-                    let cx = px_ * 2 + dx as i32;
-                    let cz = pz * 2 + dz as i32;
-                    let child_path = tile_path(out, world, lod - 1, cx, cz, fmt.ext());
-                    if let Some(child) = read_tile(&child_path, fmt)?.filter(|c| c.width == size && c.height == size) {
-                        downscale_into(&child, &mut dst, dx, dz);
-                    }
-                }
-            }
-            write_tile(&tile_path(out, world, lod, px_, pz, fmt.ext()), &dst, fmt)?;
+        for &p in &parents {
+            rebuild_parent(out, world, lod, p, &none, fmt, false)?;
         }
         current = parents;
     }
@@ -307,6 +376,102 @@ mod tests {
         write_tile(&tile_path(out, "w", 0, 0, 0, "webp"), &Image::tile(), fmt).unwrap();
         rebuild_ancestors(out, "w", &[(0, 0)], 1, fmt).unwrap();
         assert!(!p.exists());
+    }
+
+    #[test]
+    fn downscale_half_matches_quadrant_zero() {
+        let mut src = Image::tile();
+        for (i, p) in src.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            *p = [(i % 251) as u8, (i % 97) as u8, 7, if i % 5 == 0 { 0 } else { 255 }];
+        }
+        let q = downscale_half(&src);
+        assert_eq!((q.width, q.height), (256, 256));
+        let mut expect = Image::tile();
+        downscale_into(&src, &mut expect, 0, 0);
+        for y in 0..256u32 {
+            for x in 0..256u32 {
+                assert_eq!(get(&q, x, y), get(&expect, x, y));
+            }
+        }
+    }
+
+    #[test]
+    fn downscale_half_malformed_input_is_zeroed() {
+        let q = downscale_half(&Image::new(3, 4));
+        assert!(q.rgba.iter().all(|&b| b == 0));
+        let empty = downscale_half(&Image::new(0, 0));
+        assert!(empty.rgba.is_empty());
+    }
+
+    #[test]
+    fn compose_places_quarters_nw_ne_sw_se() {
+        let nw = uniform(256, [1, 0, 0, 255]);
+        let ne = uniform(256, [2, 0, 0, 255]);
+        let se = uniform(256, [4, 0, 0, 255]);
+        let p = compose([Some(&nw), Some(&ne), None, Some(&se)]);
+        assert_eq!((p.width, p.height), (512, 512));
+        assert_eq!(get(&p, 0, 0), [1, 0, 0, 255]);
+        assert_eq!(get(&p, 255, 255), [1, 0, 0, 255]);
+        assert_eq!(get(&p, 256, 0), [2, 0, 0, 255]);
+        assert_eq!(get(&p, 511, 255), [2, 0, 0, 255]);
+        assert_eq!(get(&p, 0, 256), [0; 4]);
+        assert_eq!(get(&p, 300, 300), [4, 0, 0, 255]);
+        assert_eq!(get(&p, 511, 511), [4, 0, 0, 255]);
+    }
+
+    #[test]
+    fn compose_skips_wrong_sized_quarters() {
+        let bad = uniform(512, [9, 9, 9, 255]);
+        let p = compose([Some(&bad), None, None, None]);
+        assert!(p.rgba.iter().all(|&b| b == 0));
+    }
+
+    #[test]
+    fn compose_of_downscaled_children_equals_downscale_into_quadrants() {
+        // The quarter-based construction must match the classic per-quadrant downscale.
+        let mut children = Vec::new();
+        for i in 0..4u32 {
+            let mut img = Image::tile();
+            for (j, p) in img.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                let v = (j as u32).wrapping_mul(31).wrapping_add(i * 77);
+                *p = [v as u8, (v >> 8) as u8, i as u8, if j % 3 == 0 { 0 } else { 200 }];
+            }
+            children.push(img);
+        }
+        let quarters: Vec<Image> = children.iter().map(downscale_half).collect();
+        let composed = compose([Some(&quarters[0]), Some(&quarters[1]), Some(&quarters[2]), Some(&quarters[3])]);
+        let mut expect = Image::tile();
+        for (i, c) in children.iter().enumerate() {
+            downscale_into(c, &mut expect, (i % 2) as u32, (i / 2) as u32);
+        }
+        assert_eq!(composed.rgba, expect.rgba);
+    }
+
+    #[test]
+    fn has_visible_detects_alpha() {
+        assert!(!has_visible(&Image::tile()));
+        let mut img = Image::tile();
+        img.rgba[4 * 300 + 3] = 1;
+        assert!(has_visible(&img));
+    }
+
+    #[test]
+    fn rebuild_parent_uses_in_memory_quarters() {
+        let tmp = TempDir::new("parent-mem");
+        let out = tmp.0.as_path();
+        let fmt = Format::Png;
+        let red = uniform(512, [255, 0, 0, 255]);
+        // Child (-1,0) is only in memory; child (-2,0) is on disk.
+        write_tile(&tile_path(out, "w", 0, -2, 0, "png"), &uniform(512, [0, 0, 255, 255]), fmt).unwrap();
+        let mut quarters = HashMap::new();
+        quarters.insert((-1, 0), downscale_half(&red));
+        let q = rebuild_parent(out, "w", 1, (-1, 0), &quarters, fmt, true).unwrap().unwrap();
+        // Child (-2,0) is quadrant 0 (NW), child (-1,0) is quadrant 1 (NE).
+        assert_eq!(get(&q, 0, 0), [0, 0, 255, 255]);
+        assert_eq!(get(&q, 400, 0), [255, 0, 0, 255]);
+        let on_disk = read_tile(&tile_path(out, "w", 1, -1, 0, "png"), fmt).unwrap().unwrap();
+        assert_eq!(get(&on_disk, 400, 10), [255, 0, 0, 255]);
+        assert_eq!(get(&on_disk, 10, 10), [0, 0, 255, 255]);
     }
 
     #[test]

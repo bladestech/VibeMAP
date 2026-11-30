@@ -10,6 +10,7 @@ vibemap-world.workspace = true
 vibemap-palette.workspace = true
 vibemap-anvil.workspace = true
 image-webp.workspace = true
+webp.workspace = true
 png.workspace = true
 thiserror.workspace = true
 

@@ -1,4 +1,4 @@
-//! Chunk decoding (Java Edition 1.18+ / 26.x chunk NBT) into a lazily-unpacked view.
+//! Chunk decoding (Java Edition 1.18+ / 26.x chunk NBT) into a lazily-resolved view.
 //!
 //! Relevant NBT (root compound):
 //! - `DataVersion: Int`, `xPos/zPos/yPos: Int`, `Status: String` ("minecraft:full" renders)
@@ -13,12 +13,19 @@
 //! index i → long i / epl, shift (i % epl) * bits.
 //! Block bits = max(4, ceil_log2(palette_len)); biome bits = ceil_log2(palette_len) (0 when len 1).
 //! Block index within section = (y & 15) << 8 | z << 4 | x. Biome cell index = (y>>2 & 3) << 4 | (z>>2) << 2 | (x>>2).
+//!
+//! Decoding is one structural pass over the NBT: every payload is read once, and sections are
+//! descended into during that pass. For each section it records where the palette names and the
+//! packed longs sit inside the chunk's own copy of the NBT. Nothing is interned and no long array
+//! is byte-swapped until a section is first read through `block`, `biome` or `section_*`. A
+//! resolved section's buffers are recycled on the next decode.
 #![forbid(unsafe_code)]
 
 use rustc_hash::FxHashMap;
+use std::cell::{OnceCell, RefCell};
 use std::sync::Arc;
 use thiserror::Error;
-use vibemap_nbt::{Compound, List, Value};
+use vibemap_nbt::{LongArray, NbtError, TagType, skip_payload};
 use vibemap_palette::{BiomeId, BlockId, Palette};
 
 #[derive(Debug, Error)]
@@ -38,249 +45,465 @@ const BIOME_ENTRIES: usize = 64;
 /// Longs in a WORLD_SURFACE heightmap: 256 entries × 9 bits, 7 per long.
 const HEIGHTMAP_LONGS: usize = 37;
 
-/// Reusable decoder: holds the palette, per-thread name→id caches and scratch buffers.
+/// Decoder for chunk NBT. Holds the palette; name caches and buffers live in each `Chunk`.
 /// Create one per worker thread.
 pub struct ChunkDecoder {
     palette: Arc<Palette>,
-    block_cache: FxHashMap<Box<[u8]>, BlockId>,
-    biome_cache: FxHashMap<Box<[u8]>, BiomeId>,
 }
 
 impl ChunkDecoder {
     pub fn new(palette: Arc<Palette>) -> Self {
-        Self {
-            palette,
-            block_cache: FxHashMap::default(),
-            biome_cache: FxHashMap::default(),
+        Self { palette }
+    }
+
+    /// Decode chunk NBT bytes (already decompressed). The bytes are copied into the chunk's own
+    /// reused buffer, so `nbt` may be any scratch slice. Sections resolve lazily on first access.
+    /// Returns Ok(false) if the chunk is not fully generated (Status != full); `chunk` is then
+    /// unspecified and must not be used.
+    pub fn decode(&mut self, nbt: &[u8], chunk: &mut Chunk) -> Result<bool> {
+        chunk.raw.clear();
+        chunk.raw.extend_from_slice(nbt);
+        self.finish(chunk)
+    }
+
+    /// Same as [`decode`](Self::decode) without the copy: the buffers are swapped, so `nbt` gets
+    /// the chunk's previous buffer back and its contents afterwards are unspecified.
+    pub fn decode_owned(&mut self, nbt: &mut Vec<u8>, chunk: &mut Chunk) -> Result<bool> {
+        std::mem::swap(&mut chunk.raw, nbt);
+        self.finish(chunk)
+    }
+
+    fn finish(&mut self, chunk: &mut Chunk) -> Result<bool> {
+        // Parse from a detached buffer so section spans can borrow it while `chunk` is mutated.
+        let raw = std::mem::take(&mut chunk.raw);
+        let indexed = self.index(&raw, chunk);
+        chunk.raw = raw;
+        match indexed? {
+            None => Ok(false),
+            Some(true) => Ok(true),
+            Some(false) => {
+                // Heightmap missing or malformed: scan the columns (this may resolve sections).
+                chunk.surface = chunk.scan_surface();
+                chunk.surface_computed = true;
+                Ok(true)
+            }
         }
     }
 
-    /// Decode chunk NBT bytes (already decompressed). `chunk` is reused to avoid allocation.
-    /// Returns Ok(false) if the chunk is not fully generated (Status != full) — `chunk` is then
-    /// unspecified and must not be used.
-    pub fn decode(&mut self, nbt: &[u8], chunk: &mut Chunk) -> Result<bool> {
-        let root = vibemap_nbt::root(nbt)?;
+    /// Reads the chunk in one pass and records every section. `Ok(None)` means not full;
+    /// `Ok(Some(surface_ok))` otherwise.
+    fn index(&mut self, raw: &[u8], chunk: &mut Chunk) -> Result<Option<bool>> {
+        let (tag, rest) = u8_at(raw)?;
+        if tag != TagType::Compound as u8 {
+            return Err(WorldError::Nbt(NbtError::RootNotCompound));
+        }
+        let (_, body) = name_at(rest)?;
+        let base = raw.as_ptr() as usize;
 
-        // Single pass over the root: capture scalars and borrowed references; everything else
-        // (block_entities, entities, structures, ...) is skipped by the iterator.
+        if chunk.palette.as_ref().is_none_or(|p| !Arc::ptr_eq(p, &self.palette)) {
+            // Name caches map names to ids of one palette instance only.
+            chunk.palette = Some(Arc::clone(&self.palette));
+            let names = chunk.names.get_mut();
+            names.blocks.clear();
+            names.biomes.clear();
+        }
+        chunk.recycle_sections();
+
         let mut full: Option<bool> = None;
         let mut x_pos = None;
         let mut z_pos = None;
         let mut y_pos = None;
         let mut data_version = 0;
-        let mut sections: Option<List<'_>> = None;
-        let mut heightmaps: Option<Compound<'_>> = None;
-        for entry in root.iter() {
-            let (name, value) = entry?;
-            match name.as_bytes() {
-                b"DataVersion" => data_version = int_of(&value).unwrap_or(0),
-                b"xPos" => x_pos = int_of(&value),
-                b"zPos" => z_pos = int_of(&value),
-                b"yPos" => y_pos = int_of(&value),
-                b"Status" => full = value.as_str().map(|s| is_full_status(s.as_bytes())),
-                b"sections" => sections = value.as_list(),
-                b"Heightmaps" => heightmaps = value.as_compound(),
-                _ => {}
+        let mut heightmap: Option<&[u8]> = None;
+        // Sections are written in encounter order into `chunk.sections[..used]`.
+        let mut used = 0usize;
+        compound_entries(body, |t, name, p| match name {
+            b"DataVersion" => {
+                data_version = int_payload(t, p).unwrap_or(0);
+                skip(t, p)
             }
-        }
+            b"xPos" => {
+                x_pos = int_payload(t, p);
+                skip(t, p)
+            }
+            b"zPos" => {
+                z_pos = int_payload(t, p);
+                skip(t, p)
+            }
+            b"yPos" => {
+                y_pos = int_payload(t, p);
+                skip(t, p)
+            }
+            b"Status" => {
+                if t == TagType::String {
+                    let (s, rest) = name_at(p)?;
+                    full = Some(is_full_status(s));
+                    Ok(rest)
+                } else {
+                    full = None;
+                    skip(t, p)
+                }
+            }
+            b"sections" if t == TagType::List => {
+                let (elem, len, mut list) = list_header(p)?;
+                for _ in 0..len {
+                    list = if elem == TagType::Compound {
+                        section_at(list, base, &mut chunk.sections, &mut used)?
+                    } else {
+                        skip(elem, list)?
+                    };
+                }
+                Ok(list)
+            }
+            b"Heightmaps" if t == TagType::Compound => compound_entries(p, |t2, n2, p2| {
+                if n2 == b"WORLD_SURFACE" && t2 == TagType::LongArray {
+                    let (bytes, _, rest) = long_array(p2)?;
+                    heightmap = Some(bytes);
+                    return Ok(rest);
+                }
+                skip(t2, p2)
+            }),
+            _ => skip(t, p),
+        })?;
 
         if full != Some(true) {
-            return Ok(false);
+            return Ok(None);
         }
         let (Some(cx), Some(cz)) = (x_pos, z_pos) else {
             return Err(WorldError::Malformed("missing xPos/zPos"));
         };
 
-        // Pass over the section headers only (Y) to find the vertical extent.
-        let mut lo: Option<i32> = None;
-        let mut hi: Option<i32> = None;
-        if let Some(list) = &sections {
-            for v in list.iter() {
-                let v = v?;
-                let Some(comp) = v.as_compound() else { continue };
-                let Some(y) = section_y(&comp)? else { continue };
-                lo = Some(lo.map_or(y, |l| l.min(y)));
-                hi = Some(hi.map_or(y, |h| h.max(y)));
+        // Order by Y, keep the last of any duplicate Y, and make the range contiguous.
+        chunk.sections.truncate(used);
+        chunk.sections.sort_by_key(|s| s.y);
+        chunk.sections.dedup_by(|later, kept| {
+            if later.y == kept.y {
+                std::mem::swap(later, kept);
+                true
+            } else {
+                false
             }
-        }
+        });
+        let lo = chunk.sections.first().map(|s| i32::from(s.y));
         let min_section = y_pos.or(lo).unwrap_or(-4);
         if !(-128..=127).contains(&min_section) {
             return Err(WorldError::Malformed("yPos out of range"));
         }
-        // Section Y is a signed byte, so the span is at most 256 sections.
-        let count = match hi {
-            Some(hi) if hi >= min_section => (hi - min_section + 1) as usize,
-            _ => 0,
-        };
+        chunk.sections.retain(|s| i32::from(s.y) >= min_section);
+        if let Some(top) = chunk.sections.last().map(|s| i32::from(s.y)) {
+            for (i, y) in (min_section..=top).enumerate() {
+                if !chunk.sections.get(i).is_some_and(|s| i32::from(s.y) == y) {
+                    chunk.sections.insert(i, Section { y: y as i8, ..Section::default() });
+                }
+            }
+        }
 
         chunk.data_version = data_version;
         chunk.cx = cx;
         chunk.cz = cz;
         chunk.min_section = min_section;
-        chunk.sections.resize_with(count, Section::default);
-        for (i, sec) in chunk.sections.iter_mut().enumerate() {
-            sec.reset((min_section + i as i32) as i8);
-        }
-
-        if let Some(list) = &sections {
-            for v in list.iter() {
-                let v = v?;
-                let Some(comp) = v.as_compound() else { continue };
-                let Some(y) = section_y(&comp)? else { continue };
-                let slot = y - min_section;
-                if slot < 0 || slot as usize >= count {
-                    continue;
-                }
-                self.decode_section(&comp, &mut chunk.sections[slot as usize])?;
-            }
-        }
 
         let mut surface_ok = false;
-        if let Some(hm) = heightmaps {
-            let wanted = hm
-                .get("WORLD_SURFACE")
-                .ok()
-                .flatten()
-                .and_then(|v| v.as_long_array());
-            if let Some(la) = wanted && la.len() == HEIGHTMAP_LONGS {
-                let min_y = chunk.min_y();
-                for (i, s) in chunk.surface.iter_mut().enumerate() {
-                    let raw = (la.get_u64(i / 7) >> ((i % 7) * 9)) & 0x1FF;
-                    *s = raw as i32 + min_y;
-                }
-                surface_ok = true;
+        if let Some(bytes) = heightmap.filter(|b| b.len() == HEIGHTMAP_LONGS * 8) {
+            let la = LongArray(bytes);
+            let min_y = chunk.min_y();
+            for (i, s) in chunk.surface.iter_mut().enumerate() {
+                let v = (la.get_u64(i / 7) >> ((i % 7) * 9)) & 0x1FF;
+                *s = v as i32 + min_y;
             }
+            surface_ok = true;
         }
         chunk.surface_computed = !surface_ok;
-        if !surface_ok {
-            chunk.scan_surface();
-        }
-        Ok(true)
+        Ok(Some(surface_ok))
     }
+}
 
-    fn decode_section(&mut self, comp: &Compound<'_>, sec: &mut Section) -> Result<()> {
-        // `reset` seeded the default palettes; the real ones replace them.
-        sec.blocks_palette.clear();
-        sec.biomes_palette.clear();
-        if let Some(bs) = comp.get("block_states")?.and_then(|v| v.as_compound()) {
-            let palette = bs.get("palette")?.and_then(|v| v.as_list());
-            if let Some(list) = palette {
-                for v in list.iter() {
-                    let v = v?;
-                    // Block palette entry formats:
-                    // - 26.x homogeneous list: plain strings ("minecraft:stone").
-                    // - 26.x heterogeneous list (some entries have properties): every entry is a
-                    //   compound; plain ones are wrapped as {"": "minecraft:dirt"}, others are
-                    //   {id: "minecraft:oak_log", properties: {...}}.
-                    // - Pre-26: {Name, Properties} compounds.
-                    // Colours depend only on the name; strip any "[prop=value]" suffix too.
-                    let name = match v {
-                        Value::String(s) => Some(s),
-                        Value::Compound(c) => {
-                            let mut found = None;
-                            for entry in c.iter() {
-                                let (k, val) = entry?;
-                                if matches!(k.as_bytes(), b"id" | b"Name" | b"") {
-                                    found = val.as_str();
-                                    break;
-                                }
-                            }
-                            found
+// ---- single-pass NBT cursor ----
+//
+// Each helper returns the value it read and the bytes after it. Payloads that are not needed are
+// skipped with `skip_payload`; the rest is descended into exactly once.
+
+#[inline]
+fn take(d: &[u8], n: usize) -> Result<(&[u8], &[u8])> {
+    if d.len() < n {
+        return Err(WorldError::Nbt(NbtError::Eof));
+    }
+    Ok(d.split_at(n))
+}
+
+#[inline]
+fn u8_at(d: &[u8]) -> Result<(u8, &[u8])> {
+    let (h, r) = take(d, 1)?;
+    Ok((h.first().copied().unwrap_or(0), r))
+}
+
+#[inline]
+fn i32_at(d: &[u8]) -> Result<(i32, &[u8])> {
+    let (h, r) = take(d, 4)?;
+    Ok((<[u8; 4]>::try_from(h).map_or(0, i32::from_be_bytes), r))
+}
+
+/// A `u16`-length-prefixed name or string payload.
+#[inline]
+fn name_at(d: &[u8]) -> Result<(&[u8], &[u8])> {
+    let (h, r) = take(d, 2)?;
+    let n = <[u8; 2]>::try_from(h).map_or(0, |b| usize::from(u16::from_be_bytes(b)));
+    take(r, n)
+}
+
+/// Element type, element count and body of a list payload. Empty lists carry `End`; negative
+/// counts are treated as zero.
+#[inline]
+fn list_header(d: &[u8]) -> Result<(TagType, usize, &[u8])> {
+    let (e, rest) = u8_at(d)?;
+    let elem = TagType::from_u8(e)?;
+    let (n, body) = i32_at(rest)?;
+    let len = if elem == TagType::End || n <= 0 { 0 } else { n as usize };
+    Ok((elem, len, body))
+}
+
+/// Visits the entries of a compound payload up to its End tag and returns the bytes after it.
+/// `visit` receives (tag, name, payload) and must return the bytes after that payload, either by
+/// descending into it or by skipping it.
+#[inline]
+fn compound_entries<'a>(
+    mut d: &'a [u8],
+    mut visit: impl FnMut(TagType, &'a [u8], &'a [u8]) -> Result<&'a [u8]>,
+) -> Result<&'a [u8]> {
+    loop {
+        let (t, rest) = u8_at(d)?;
+        if t == TagType::End as u8 {
+            return Ok(rest);
+        }
+        let tag = TagType::from_u8(t)?;
+        let (name, payload) = name_at(rest)?;
+        d = visit(tag, name, payload)?;
+    }
+}
+
+/// Bytes after one payload of `tag`, without visiting it.
+#[inline]
+fn skip(tag: TagType, d: &[u8]) -> Result<&[u8]> {
+    skip_payload(tag, d).map_err(WorldError::Nbt)
+}
+
+/// Integer tag (Byte/Short/Int/Long) widened to i32, if it fits.
+#[inline]
+fn int_payload(tag: TagType, p: &[u8]) -> Option<i32> {
+    match tag {
+        TagType::Byte => p.first().map(|&b| i32::from(b as i8)),
+        TagType::Short => <[u8; 2]>::try_from(p.get(..2)?).ok().map(|b| i32::from(i16::from_be_bytes(b))),
+        TagType::Int => <[u8; 4]>::try_from(p.get(..4)?).ok().map(i32::from_be_bytes),
+        TagType::Long => <[u8; 8]>::try_from(p.get(..8)?).ok().and_then(|b| i32::try_from(i64::from_be_bytes(b)).ok()),
+        _ => None,
+    }
+}
+
+/// LongArray payload: (data bytes, element count, bytes after).
+#[inline]
+fn long_array(d: &[u8]) -> Result<(&[u8], usize, &[u8])> {
+    let (n, body) = i32_at(d)?;
+    let n = usize::try_from(n).map_err(|_| WorldError::Nbt(NbtError::Eof))?;
+    let (bytes, rest) = take(body, n.checked_mul(8).ok_or(WorldError::Nbt(NbtError::Eof))?)?;
+    Ok((bytes, n, rest))
+}
+
+/// One element of the `sections` list (a compound payload). Writes into `sections[*used]` and
+/// advances `used` when the section has a Y. Returns the bytes after the element.
+fn section_at<'a>(d: &'a [u8], base: usize, sections: &mut Vec<Section>, used: &mut usize) -> Result<&'a [u8]> {
+    if *used == sections.len() {
+        sections.push(Section::default());
+    }
+    let sec = &mut sections[*used];
+    sec.src.clear();
+    let mut y = None;
+    let rest = compound_entries(d, |t, n, p| match n {
+        b"Y" => {
+            y = int_payload(t, p);
+            skip(t, p)
+        }
+        b"block_states" if t == TagType::Compound => block_states(p, base, &mut sec.src),
+        b"biomes" if t == TagType::Compound => biomes(p, base, &mut sec.src),
+        _ => skip(t, p),
+    })?;
+    sec.src.fill_defaults();
+    if let Some(y8) = y.and_then(|v| i8::try_from(v).ok()) {
+        sec.y = y8;
+        *used += 1;
+    }
+    Ok(rest)
+}
+
+/// A block_states compound: palette names and the packed data span.
+fn block_states<'a>(d: &'a [u8], base: usize, src: &mut Src) -> Result<&'a [u8]> {
+    src.block_names.clear();
+    src.block_bits = 0;
+    src.block_data = None;
+    let mut data: Option<(Span, usize)> = None;
+    let rest = compound_entries(d, |t, n, p| match n {
+        b"palette" if t == TagType::List => block_palette(p, base, &mut src.block_names),
+        b"data" if t == TagType::LongArray => {
+            let (bytes, count, rest) = long_array(p)?;
+            data = Some((span_of(base, bytes)?, count));
+            Ok(rest)
+        }
+        _ => skip(t, p),
+    })?;
+    if src.block_names.is_empty() {
+        src.block_names.push(Span::NONE);
+    }
+    // Missing or corrupt data: every entry is palette[0] (bits stay 0).
+    let bits = packed_bits(src.block_names.len(), 4);
+    if let Some((sp, count)) = data
+        && bits > 0
+        && count == expected_longs(bits, BLOCK_ENTRIES)
+    {
+        src.block_bits = bits;
+        src.block_data = Some(sp);
+    }
+    Ok(rest)
+}
+
+/// A biomes compound: palette names and the packed data span.
+fn biomes<'a>(d: &'a [u8], base: usize, src: &mut Src) -> Result<&'a [u8]> {
+    src.biome_names.clear();
+    src.biome_bits = 0;
+    src.biome_data = None;
+    let mut data: Option<(Span, usize)> = None;
+    let rest = compound_entries(d, |t, n, p| match n {
+        b"palette" if t == TagType::List => biome_palette(p, base, &mut src.biome_names),
+        b"data" if t == TagType::LongArray => {
+            let (bytes, count, rest) = long_array(p)?;
+            data = Some((span_of(base, bytes)?, count));
+            Ok(rest)
+        }
+        _ => skip(t, p),
+    })?;
+    if src.biome_names.is_empty() {
+        src.biome_names.push(Span::NONE);
+    }
+    let bits = packed_bits(src.biome_names.len(), 1);
+    if let Some((sp, count)) = data
+        && bits > 0
+        && count == expected_longs(bits, BIOME_ENTRIES)
+    {
+        src.biome_bits = bits;
+        src.biome_data = Some(sp);
+    }
+    Ok(rest)
+}
+
+/// Block palette list. Entry formats:
+/// - 26.x homogeneous list: plain strings ("minecraft:stone").
+/// - 26.x heterogeneous list (some entries have properties): every entry is a compound; plain
+///   ones are wrapped as {"": "minecraft:dirt"}, others are {id: "minecraft:oak_log", properties}.
+/// - Pre-26: {Name, Properties} compounds.
+///
+/// Colours depend only on the name, so any "[prop=value]" suffix is stripped.
+fn block_palette<'a>(d: &'a [u8], base: usize, out: &mut Vec<Span>) -> Result<&'a [u8]> {
+    let (elem, len, mut body) = list_header(d)?;
+    for _ in 0..len {
+        match elem {
+            TagType::String => {
+                let (s, rest) = name_at(body)?;
+                out.push(block_name_span(base, s)?);
+                body = rest;
+            }
+            TagType::Compound => {
+                // The first of "id", "Name", "" decides the name, whatever its type.
+                let mut name = Span::NONE;
+                let mut decided = false;
+                body = compound_entries(body, |t, n, p| {
+                    if !decided && matches!(n, b"id" | b"Name" | b"") {
+                        decided = true;
+                        if t == TagType::String {
+                            let (s, rest) = name_at(p)?;
+                            name = block_name_span(base, s)?;
+                            return Ok(rest);
                         }
-                        _ => None,
-                    };
-                    let id = name.map_or(BlockId::AIR, |s| {
-                        let b = s.as_bytes();
-                        let b = b.iter().position(|&ch| ch == b'[').map_or(b, |i| &b[..i]);
-                        self.block_id(b)
-                    });
-                    sec.blocks_palette.push(id);
-                }
+                    }
+                    skip(t, p)
+                })?;
+                out.push(name);
             }
-            if sec.blocks_palette.is_empty() {
-                sec.blocks_palette.push(BlockId::AIR);
-            }
-            let bits = packed_bits(sec.blocks_palette.len(), 4);
-            let data = bs.get("data")?.and_then(|v| v.as_long_array());
-            sec.blocks_bits = 0;
-            // Missing or corrupt data: every entry is palette[0] (bits stay 0).
-            if bits > 0 && let Some(la) = data.filter(|la| la.len() == expected_longs(bits, BLOCK_ENTRIES)) {
-                sec.blocks_bits = bits;
-                sec.blocks_data.clear();
-                sec.blocks_data.extend((0..la.len()).map(|i| la.get_u64(i)));
+            _ => {
+                body = skip(elem, body)?;
+                out.push(Span::NONE);
             }
         }
-
-        if let Some(bi) = comp.get("biomes")?.and_then(|v| v.as_compound()) {
-            if let Some(list) = bi.get("palette")?.and_then(|v| v.as_list()) {
-                for v in list.iter() {
-                    let v = v?;
-                    let id = v
-                        .as_str()
-                        .map_or(BiomeId::PLAINS, |s| self.biome_id(s.as_bytes()));
-                    sec.biomes_palette.push(id);
-                }
-            }
-            if sec.biomes_palette.is_empty() {
-                sec.biomes_palette.push(BiomeId::PLAINS);
-            }
-            let bits = packed_bits(sec.biomes_palette.len(), 1);
-            let data = bi.get("data")?.and_then(|v| v.as_long_array());
-            sec.biomes_bits = 0;
-            if bits > 0 && let Some(la) = data.filter(|la| la.len() == expected_longs(bits, BIOME_ENTRIES)) {
-                sec.biomes_bits = bits;
-                sec.biomes_data.clear();
-                sec.biomes_data.extend((0..la.len()).map(|i| la.get_u64(i)));
-            }
-        }
-        // Sections without block_states / biomes stay all-air / plains.
-        if sec.blocks_palette.is_empty() {
-            sec.blocks_palette.push(BlockId::AIR);
-        }
-        if sec.biomes_palette.is_empty() {
-            sec.biomes_palette.push(BiomeId::PLAINS);
-        }
-        Ok(())
     }
+    Ok(body)
+}
 
-    #[inline]
-    fn block_id(&mut self, name: &[u8]) -> BlockId {
-        if let Some(&id) = self.block_cache.get(name) {
-            return id;
+/// Biome palette list: plain strings; anything else maps to plains.
+fn biome_palette<'a>(d: &'a [u8], base: usize, out: &mut Vec<Span>) -> Result<&'a [u8]> {
+    let (elem, len, mut body) = list_header(d)?;
+    for _ in 0..len {
+        if elem == TagType::String {
+            let (s, rest) = name_at(body)?;
+            out.push(span_of(base, s)?);
+            body = rest;
+        } else {
+            body = skip(elem, body)?;
+            out.push(Span::NONE);
         }
-        let id = match std::str::from_utf8(name) {
-            Ok(s) => self.palette.block(s),
-            Err(_) => self.palette.block(&String::from_utf8_lossy(name)),
-        };
-        self.block_cache.insert(name.into(), id);
-        id
     }
+    Ok(body)
+}
 
-    #[inline]
-    fn biome_id(&mut self, name: &[u8]) -> BiomeId {
-        if let Some(&id) = self.biome_cache.get(name) {
-            return id;
-        }
-        let id = match std::str::from_utf8(name) {
-            Ok(s) => self.palette.biome(s),
-            Err(_) => self.palette.biome(&String::from_utf8_lossy(name)),
-        };
-        self.biome_cache.insert(name.into(), id);
-        id
+/// Byte range of `sub` inside the buffer that starts at `base`.
+#[inline]
+fn span_of(base: usize, sub: &[u8]) -> Result<Span> {
+    let start = (sub.as_ptr() as usize)
+        .checked_sub(base)
+        .and_then(|s| u32::try_from(s).ok())
+        .ok_or(WorldError::Malformed("nbt slice outside chunk buffer"))?;
+    let len = u32::try_from(sub.len()).map_err(|_| WorldError::Malformed("nbt slice too long"))?;
+    Ok(Span { start, len })
+}
+
+/// Span of a block name with any "[prop=value]" suffix left out.
+#[inline]
+fn block_name_span(base: usize, name: &[u8]) -> Result<Span> {
+    let name = name.iter().position(|&ch| ch == b'[').map_or(name, |i| &name[..i]);
+    span_of(base, name)
+}
+
+/// The bytes of a span in `raw`, or None for [`Span::NONE`] or an out-of-range span.
+#[inline]
+fn span_bytes(raw: &[u8], sp: Span) -> Option<&[u8]> {
+    let start = sp.start as usize;
+    raw.get(start..start.checked_add(sp.len as usize)?)
+}
+
+/// Interns a block name through the chunk's cache.
+fn cached_block(cache: &mut FxHashMap<Box<[u8]>, BlockId>, palette: &Palette, name: &[u8]) -> BlockId {
+    if let Some(&id) = cache.get(name) {
+        return id;
     }
+    let id = match std::str::from_utf8(name) {
+        Ok(s) => palette.block(s),
+        Err(_) => palette.block(&String::from_utf8_lossy(name)),
+    };
+    cache.insert(name.into(), id);
+    id
+}
+
+/// Interns a biome name through the chunk's cache.
+fn cached_biome(cache: &mut FxHashMap<Box<[u8]>, BiomeId>, palette: &Palette, name: &[u8]) -> BiomeId {
+    if let Some(&id) = cache.get(name) {
+        return id;
+    }
+    let id = match std::str::from_utf8(name) {
+        Ok(s) => palette.biome(s),
+        Err(_) => palette.biome(&String::from_utf8_lossy(name)),
+    };
+    cache.insert(name.into(), id);
+    id
 }
 
 fn is_full_status(s: &[u8]) -> bool {
     matches!(s, b"minecraft:full" | b"full")
-}
-
-/// Integer tag (Byte/Short/Int/Long) widened to i32, if it fits.
-fn int_of(v: &Value<'_>) -> Option<i32> {
-    v.as_i64().and_then(|x| i32::try_from(x).ok())
-}
-
-fn section_y(comp: &Compound<'_>) -> Result<Option<i32>> {
-    Ok(comp.get("Y")?.and_then(|v| int_of(&v)))
 }
 
 /// Bits per entry for a palette of `len` entries: 0 for single-entry palettes, otherwise
@@ -302,84 +525,176 @@ fn expected_longs(bits: u8, entries: usize) -> usize {
     entries.div_ceil(per_long)
 }
 
-/// One section (16×16×16), packed.
+/// Block-state grid of one section, palette resolved to global ids and packed data as native u64.
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct BlockStates {
+    /// Local palette resolved to global ids. Never empty.
+    pub palette: Vec<BlockId>,
+    /// Bits per entry; 0 means every entry is `palette[0]`.
+    pub bits: u8,
+    /// Packed longs, already byte-swapped.
+    pub data: Vec<u64>,
+}
+
+/// Biome grid of one section (4×4×4 cells), resolved like [`BlockStates`].
+#[derive(Default, Clone, Debug, PartialEq, Eq)]
+pub struct Biomes {
+    /// Local palette resolved to global ids. Never empty.
+    pub palette: Vec<BiomeId>,
+    pub bits: u8,
+    pub data: Vec<u64>,
+}
+
+/// A byte range in `Chunk::raw`.
+#[derive(Clone, Copy, Debug, Default)]
+struct Span {
+    start: u32,
+    len: u32,
+}
+
+impl Span {
+    /// Marks an entry with no usable name (resolves to AIR / plains).
+    const NONE: Span = Span { start: u32::MAX, len: 0 };
+}
+
+/// Where a section's unresolved data lives in `Chunk::raw`.
+#[derive(Clone, Default)]
+struct Src {
+    block_names: Vec<Span>,
+    block_bits: u8,
+    block_data: Option<Span>,
+    biome_names: Vec<Span>,
+    biome_bits: u8,
+    biome_data: Option<Span>,
+}
+
+impl Src {
+    fn clear(&mut self) {
+        self.block_names.clear();
+        self.block_bits = 0;
+        self.block_data = None;
+        self.biome_names.clear();
+        self.biome_bits = 0;
+        self.biome_data = None;
+    }
+
+    /// Sections without block_states / biomes stay all-air / plains.
+    fn fill_defaults(&mut self) {
+        if self.block_names.is_empty() {
+            self.block_names.push(Span::NONE);
+        }
+        if self.biome_names.is_empty() {
+            self.biome_names.push(Span::NONE);
+        }
+    }
+}
+
+/// One section (16×16×16). Blocks and biomes resolve independently on first access.
 #[derive(Default, Clone)]
 pub struct Section {
     pub y: i8,
-    /// Local palette resolved to global ids.
-    pub blocks_palette: Vec<BlockId>,
-    pub blocks_bits: u8,
-    /// Packed longs (native u64, already byte-swapped).
-    pub blocks_data: Vec<u64>,
-    pub biomes_palette: Vec<BiomeId>,
-    pub biomes_bits: u8,
-    pub biomes_data: Vec<u64>,
+    src: Src,
+    blocks: OnceCell<BlockStates>,
+    biomes: OnceCell<Biomes>,
 }
 
 impl Section {
-    /// Clear to an all-air section at height `y`, keeping vector capacity.
-    fn reset(&mut self, y: i8) {
-        self.y = y;
-        self.blocks_palette.clear();
-        self.blocks_palette.push(BlockId::AIR);
-        self.blocks_bits = 0;
-        self.blocks_data.clear();
-        self.biomes_palette.clear();
-        self.biomes_palette.push(BiomeId::PLAINS);
-        self.biomes_bits = 0;
-        self.biomes_data.clear();
+    /// Builds an already resolved section, for chunks assembled directly (tests, tooling).
+    pub fn from_resolved(
+        y: i8,
+        blocks_palette: Vec<BlockId>,
+        blocks_bits: u8,
+        blocks_data: Vec<u64>,
+        biomes_palette: Vec<BiomeId>,
+        biomes_bits: u8,
+        biomes_data: Vec<u64>,
+    ) -> Self {
+        Self {
+            y,
+            src: Src::default(),
+            blocks: OnceCell::from(BlockStates { palette: blocks_palette, bits: blocks_bits, data: blocks_data }),
+            biomes: OnceCell::from(Biomes { palette: biomes_palette, bits: biomes_bits, data: biomes_data }),
+        }
     }
 
-    /// True when the section is known to contain only air (no unpacking needed).
-    #[inline]
-    fn is_all_air(&self) -> bool {
-        self.blocks_bits == 0 && self.blocks_palette.first() == Some(&BlockId::AIR)
+    /// Replaces the biome grid with a resolved one.
+    pub fn set_biomes(&mut self, palette: Vec<BiomeId>, bits: u8, data: Vec<u64>) {
+        self.biomes = OnceCell::from(Biomes { palette, bits, data });
     }
+}
 
-    /// Extracts a `bits`-wide field from packed word `li` at bit offset `shift`. Never panics.
-    #[inline]
-    fn word_field(&self, li: usize, shift: usize, bits: usize) -> usize {
-        let word = self.blocks_data.get(li).copied().unwrap_or(0);
-        ((word >> shift) & ((1u64 << bits) - 1)) as usize
-    }
+/// Block at a flat index (`(y&15)<<8 | z<<4 | x`). Never panics.
+#[inline]
+fn block_at(bs: &BlockStates, idx: usize) -> BlockId {
+    let bits = bs.bits as usize;
+    // Fast paths for the two most common widths avoid a runtime division.
+    let raw = match bits {
+        0 => 0,
+        4 => word_field(&bs.data, idx >> 4, (idx & 15) * 4, bits),
+        8 => word_field(&bs.data, idx >> 3, (idx & 7) * 8, bits),
+        _ => {
+            let epl = 64 / bits;
+            word_field(&bs.data, idx / epl, (idx % epl) * bits, bits)
+        }
+    };
+    bs.palette.get(raw).copied().unwrap_or(BlockId::AIR)
+}
 
-    /// Block at a flat index (`(y&15)<<8 | z<<4 | x`). Never panics.
-    #[inline]
-    fn block_at(&self, idx: usize) -> BlockId {
-        let bits = self.blocks_bits as usize;
-        // Fast paths for the two most common widths avoid a runtime division.
-        let raw = match bits {
-            0 => 0,
-            4 => self.word_field(idx >> 4, (idx & 15) * 4, bits),
-            8 => self.word_field(idx >> 3, (idx & 7) * 8, bits),
-            _ => {
-                let epl = 64 / bits;
-                self.word_field(idx / epl, (idx % epl) * bits, bits)
-            }
-        };
-        self.blocks_palette
-            .get(raw)
-            .copied()
-            .unwrap_or(BlockId::AIR)
-    }
+/// Biome at a flat 4×4×4 cell index. Never panics.
+#[inline]
+fn biome_at(bs: &Biomes, cell: usize) -> BiomeId {
+    let bits = bs.bits as usize;
+    let raw = match bits {
+        0 => 0,
+        _ => {
+            let epl = 64 / bits;
+            word_field(&bs.data, cell / epl, (cell % epl) * bits, bits)
+        }
+    };
+    bs.palette.get(raw).copied().unwrap_or(BiomeId::PLAINS)
+}
 
-    /// Biome at a flat 4×4×4 cell index. Never panics.
-    #[inline]
-    fn biome_at(&self, cell: usize) -> BiomeId {
-        let bits = self.biomes_bits as usize;
-        let raw = match bits {
-            0 => 0,
-            _ => {
-                let epl = 64 / bits;
-                let word = self.biomes_data.get(cell / epl).copied().unwrap_or(0);
-                ((word >> ((cell % epl) * bits)) & ((1u64 << bits) - 1)) as usize
-            }
-        };
-        self.biomes_palette
-            .get(raw)
-            .copied()
-            .unwrap_or(BiomeId::PLAINS)
-    }
+/// Extracts a `bits`-wide field from packed word `li` at bit offset `shift`. Never panics.
+#[inline]
+fn word_field(data: &[u64], li: usize, shift: usize, bits: usize) -> usize {
+    let word = data.get(li).copied().unwrap_or(0);
+    ((word >> shift) & ((1u64 << bits) - 1)) as usize
+}
+
+/// Name caches, one per kind, kept across decodes of the same palette.
+#[derive(Default)]
+struct NameCaches {
+    blocks: FxHashMap<Box<[u8]>, BlockId>,
+    biomes: FxHashMap<Box<[u8]>, BiomeId>,
+}
+
+/// Resolved buffers handed back by sections on the next decode, so resolution reuses capacity.
+#[derive(Default)]
+struct Pool {
+    blocks: Vec<BlockStates>,
+    biomes: Vec<Biomes>,
+}
+
+/// Decoded chunk view. Reused across decodes (buffers keep capacity).
+pub struct Chunk {
+    pub data_version: i32,
+    pub cx: i32,
+    pub cz: i32,
+    /// Lowest section Y (yPos), e.g. -4 for min_y = -64.
+    pub min_section: i32,
+    /// Sections ordered by Y ascending, contiguous from `min_section` (gaps filled with empty
+    /// all-air sections).
+    pub sections: Vec<Section>,
+    /// WORLD_SURFACE heightmap decoded to absolute "top y + 1" (empty columns store `min_y`).
+    pub surface: [i32; 256],
+    /// True if the heightmap was missing and `surface` was computed by scanning down.
+    pub surface_computed: bool,
+    /// Copy of the chunk NBT; section spans point into it.
+    raw: Vec<u8>,
+    /// Palette that names resolve against. None until the first decode.
+    palette: Option<Arc<Palette>>,
+    names: RefCell<NameCaches>,
+    pool: RefCell<Pool>,
 }
 
 impl Default for Chunk {
@@ -392,25 +707,12 @@ impl Default for Chunk {
             sections: Vec::new(),
             surface: [-64; 256],
             surface_computed: false,
+            raw: Vec::new(),
+            palette: None,
+            names: RefCell::new(NameCaches::default()),
+            pool: RefCell::new(Pool::default()),
         }
     }
-}
-
-/// Decoded chunk view. Reused across decodes (vectors keep capacity).
-pub struct Chunk {
-    pub data_version: i32,
-    pub cx: i32,
-    pub cz: i32,
-    /// Lowest section Y (yPos), e.g. -4 for min_y = -64.
-    pub min_section: i32,
-    /// Sections ordered by Y ascending, contiguous from `min_section` (gaps filled with empty
-    /// all-air sections).
-    pub sections: Vec<Section>,
-    /// WORLD_SURFACE heightmap decoded to absolute "top y + 1" (i32::MIN-ish sentinel when empty
-    /// is NOT used: empty columns store `min_y`).
-    pub surface: [i32; 256],
-    /// True if the heightmap was missing and `surface` was computed by scanning down.
-    pub surface_computed: bool,
 }
 
 impl Chunk {
@@ -429,7 +731,7 @@ impl Chunk {
             return BlockId::AIR;
         };
         let idx = ((y & 15) as usize) << 8 | ((z & 15) as usize) << 4 | (x & 15) as usize;
-        sec.block_at(idx)
+        block_at(sec.blocks.get_or_init(|| self.resolve_blocks(&sec.src)), idx)
     }
     /// Biome at local x,z (0..16) and absolute y. Y is clamped to the nearest existing section,
     /// so biomes above or below the world use the edge section.
@@ -444,31 +746,118 @@ impl Chunk {
             return BiomeId::PLAINS;
         };
         let cell = ((yc & 15) as usize >> 2) << 4 | ((z & 15) as usize >> 2) << 2 | ((x & 15) as usize >> 2);
-        sec.biome_at(cell)
+        biome_at(sec.biomes.get_or_init(|| self.resolve_biomes(&sec.src)), cell)
     }
 
-    /// Recompute `surface` by scanning each column from the top section down.
-    fn scan_surface(&mut self) {
+    /// Resolved block grid of section `index` (in `sections` order), resolved on first use.
+    pub fn section_blocks(&self, index: usize) -> Option<&BlockStates> {
+        let sec = self.sections.get(index)?;
+        Some(sec.blocks.get_or_init(|| self.resolve_blocks(&sec.src)))
+    }
+
+    /// Resolved biome grid of section `index` (in `sections` order), resolved on first use.
+    pub fn section_biomes(&self, index: usize) -> Option<&Biomes> {
+        let sec = self.sections.get(index)?;
+        Some(sec.biomes.get_or_init(|| self.resolve_biomes(&sec.src)))
+    }
+
+    /// Moves every resolved buffer back to the pool so the next resolutions reuse capacity.
+    fn recycle_sections(&mut self) {
+        let pool = self.pool.get_mut();
+        for sec in &mut self.sections {
+            if let Some(b) = sec.blocks.take() {
+                pool.blocks.push(b);
+            }
+            if let Some(b) = sec.biomes.take() {
+                pool.biomes.push(b);
+            }
+        }
+    }
+
+    /// Cold path of `block`: interns one section's names and unpacks its longs.
+    #[cold]
+    #[inline(never)]
+    fn resolve_blocks(&self, src: &Src) -> BlockStates {
+        let mut out = self.pool.borrow_mut().blocks.pop().unwrap_or_default();
+        out.palette.clear();
+        {
+            let mut names = self.names.borrow_mut();
+            for &sp in &src.block_names {
+                let id = match (self.palette.as_deref(), span_bytes(&self.raw, sp)) {
+                    (Some(p), Some(name)) => cached_block(&mut names.blocks, p, name),
+                    _ => BlockId::AIR,
+                };
+                out.palette.push(id);
+            }
+        }
+        if out.palette.is_empty() {
+            out.palette.push(BlockId::AIR);
+        }
+        out.bits = src.block_bits;
+        out.data.clear();
+        if let Some(sp) = src.block_data
+            && let Some(bytes) = span_bytes(&self.raw, sp)
+        {
+            out.data.extend(bytes.as_chunks::<8>().0.iter().map(|c| u64::from_be_bytes(*c)));
+        }
+        out
+    }
+
+    /// Cold path of `biome`, as in `resolve_blocks`.
+    #[cold]
+    #[inline(never)]
+    fn resolve_biomes(&self, src: &Src) -> Biomes {
+        let mut out = self.pool.borrow_mut().biomes.pop().unwrap_or_default();
+        out.palette.clear();
+        {
+            let mut names = self.names.borrow_mut();
+            for &sp in &src.biome_names {
+                let id = match (self.palette.as_deref(), span_bytes(&self.raw, sp)) {
+                    (Some(p), Some(name)) => cached_biome(&mut names.biomes, p, name),
+                    _ => BiomeId::PLAINS,
+                };
+                out.palette.push(id);
+            }
+        }
+        if out.palette.is_empty() {
+            out.palette.push(BiomeId::PLAINS);
+        }
+        out.bits = src.biome_bits;
+        out.data.clear();
+        if let Some(sp) = src.biome_data
+            && let Some(bytes) = span_bytes(&self.raw, sp)
+        {
+            out.data.extend(bytes.as_chunks::<8>().0.iter().map(|c| u64::from_be_bytes(*c)));
+        }
+        out
+    }
+
+    /// Heightmap-free surface: scans each column from the top section down. Returns the new
+    /// `surface`; columns with no block store `min_y`.
+    fn scan_surface(&self) -> [i32; 256] {
         let min_y = self.min_y();
+        let mut surface = [min_y; 256];
         for z in 0..16u32 {
             for x in 0..16u32 {
                 let mut top = min_y;
                 'column: for si in (0..self.sections.len()).rev() {
-                    if self.sections[si].is_all_air() {
+                    let sec = &self.sections[si];
+                    let bs = sec.blocks.get_or_init(|| self.resolve_blocks(&sec.src));
+                    if bs.bits == 0 && bs.palette.first() == Some(&BlockId::AIR) {
                         continue;
                     }
                     let base = (self.min_section + si as i32) * 16;
-                    for ly in (0..16).rev() {
-                        let y = base + ly;
-                        if self.block(x, y, z) != BlockId::AIR {
-                            top = y + 1;
+                    for ly in (0..16usize).rev() {
+                        if block_at(bs, (ly << 8) | (z as usize) << 4 | x as usize) != BlockId::AIR {
+                            top = base + ly as i32 + 1;
                             break 'column;
                         }
                     }
                 }
-                self.surface[(x + z * 16) as usize] = top;
+                surface[(x + z * 16) as usize] = top;
             }
         }
+        surface
     }
 }
 
@@ -702,7 +1091,7 @@ mod tests {
         let mut dec = decoder();
         let mut chunk = Chunk::default();
         assert!(dec.decode(&doc, &mut chunk).unwrap());
-        assert_eq!(chunk.sections[0].blocks_bits, 4);
+        assert_eq!(chunk.section_blocks(0).unwrap().bits, 4);
         assert_eq!(chunk.block(0, 0, 0), ids[2]);
         assert_eq!(chunk.block(1, 0, 0), ids[1]);
         assert_eq!(chunk.block(15, 0, 0), ids[2]);
@@ -724,7 +1113,7 @@ mod tests {
         let mut dec = decoder();
         let mut chunk = Chunk::default();
         assert!(dec.decode(&doc5, &mut chunk).unwrap());
-        assert_eq!(chunk.sections[0].blocks_bits, 5);
+        assert_eq!(chunk.section_blocks(0).unwrap().bits, 5);
         for y in 0..16u32 {
             for z in 0..16u32 {
                 for x in 0..16u32 {
@@ -742,7 +1131,7 @@ mod tests {
         let s8 = section(1, &refs8, Some(&pack(&vals8, 8)), &["minecraft:plains"], None);
         let doc8 = chunk_doc("minecraft:full", Some(1), vec![s8], None);
         assert!(dec.decode(&doc8, &mut chunk).unwrap());
-        assert_eq!(chunk.sections[0].blocks_bits, 8);
+        assert_eq!(chunk.section_blocks(0).unwrap().bits, 8);
         for y in 0..16u32 {
             for z in 0..16u32 {
                 for x in 0..16u32 {
@@ -902,7 +1291,7 @@ mod tests {
         // Y=1 was never present in B: must be air, not A's stone.
         assert_eq!(chunk.block(0, 20, 0), BlockId::AIR);
         assert_eq!(chunk.biome(0, 20, 0), BiomeId::PLAINS);
-        assert_eq!(chunk.sections[1].blocks_data.len(), 0);
+        assert_eq!(chunk.section_blocks(1).unwrap().data.len(), 0);
         // Section Y=2 (y 32..47) is solid dirt, so the scanned top is 47 + 1 = 48.
         assert_eq!(chunk.surface_y(0, 0), 48);
     }
@@ -964,7 +1353,7 @@ mod tests {
         let mut chunk = Chunk::default();
         assert!(dec.decode(&doc, &mut chunk).unwrap());
         assert_eq!(chunk.block(5, 5, 5), p.block(name));
-        assert!(dec.block_cache.contains_key(name.as_bytes()));
+        assert!(chunk.names.borrow().blocks.contains_key(name.as_bytes()));
         // Second decode hits the cache and gives the same result.
         assert!(dec.decode(&doc, &mut chunk).unwrap());
         assert_eq!(chunk.block(5, 5, 5), p.block(name));
@@ -1032,29 +1421,430 @@ mod tests {
 
         let mut dec = decoder();
         let mut chunk = Chunk::default();
+        // Resolves every section, so each decode has buffers to recycle.
+        fn touch_all(chunk: &Chunk) {
+            for i in 0..chunk.sections.len() {
+                chunk.section_blocks(i);
+                chunk.section_biomes(i);
+            }
+        }
+        // The multiset of resolved buffers (address, capacity). Recycling may hand a section a
+        // different buffer than before, but the set itself must not change.
+        fn buffers(chunk: &Chunk) -> Vec<(usize, usize)> {
+            let mut v = Vec::new();
+            for i in 0..chunk.sections.len() {
+                let b = chunk.section_blocks(i).unwrap();
+                v.push((b.data.as_ptr() as usize, b.data.capacity()));
+                let bi = chunk.section_biomes(i).unwrap();
+                v.push((bi.palette.as_ptr() as usize, bi.palette.capacity()));
+            }
+            v.sort_unstable();
+            v
+        }
         for _ in 0..2 {
             assert!(dec.decode(&doc, &mut chunk).unwrap());
+            touch_all(&chunk);
         }
-        let ptrs: Vec<(*const u64, usize, *const BlockId)> = chunk
-            .sections
-            .iter()
-            .map(|s| (s.blocks_data.as_ptr(), s.blocks_data.capacity(), s.blocks_palette.as_ptr()))
-            .collect();
+        let before = buffers(&chunk);
         let sections_ptr = chunk.sections.as_ptr();
         let sections_cap = chunk.sections.capacity();
         for _ in 0..1000 {
             assert!(dec.decode(&doc, &mut chunk).unwrap());
+            touch_all(&chunk);
         }
-        let after: Vec<(*const u64, usize, *const BlockId)> = chunk
-            .sections
-            .iter()
-            .map(|s| (s.blocks_data.as_ptr(), s.blocks_data.capacity(), s.blocks_palette.as_ptr()))
-            .collect();
-        assert_eq!(ptrs, after);
+        assert_eq!(before, buffers(&chunk));
         assert_eq!(sections_ptr, chunk.sections.as_ptr());
         assert_eq!(sections_cap, chunk.sections.capacity());
         assert_eq!(chunk.block(0, -64, 0), dec.palette.block("minecraft:air"));
         // Local index 257 % 3 == 2 => "minecraft:dirt".
         assert_eq!(chunk.block(1, -63, 0), dec.palette.block("minecraft:dirt"));
+    }
+
+    // ---- 26.x palette format regressions ----
+
+    fn byte_array(name: &str, vals: &[u8]) -> Vec<u8> {
+        let mut p = (vals.len() as i32).to_be_bytes().to_vec();
+        p.extend_from_slice(vals);
+        named(7, name, &p)
+    }
+
+    /// Section compound with a pre-encoded `palette` entry (any format), optional packed data
+    /// and a plains-only biome palette.
+    fn section_raw(y: i8, palette: Vec<u8>, block_data: Option<&[u64]>) -> Vec<u8> {
+        let mut bs = vec![palette];
+        if let Some(d) = block_data {
+            bs.push(long_array("data", d));
+        }
+        comp(vec![
+            named(1, "Y", &[y as u8]),
+            compound("biomes", vec![list_of_strings("palette", &["minecraft:plains"])]),
+            compound("block_states", bs),
+        ])
+    }
+
+    /// 26.x heterogeneous palette entry for a plain block: `{"": name}`.
+    fn wrapped_plain(name: &str) -> Vec<u8> {
+        comp(vec![string("", name)])
+    }
+
+    /// 26.x heterogeneous palette entry for a stateful block: `{id, properties}`.
+    fn stateful(name: &str, props: &[(&str, &str)]) -> Vec<u8> {
+        let p: Vec<Vec<u8>> = props.iter().map(|(k, v)| string(k, v)).collect();
+        comp(vec![string("id", name), compound("properties", p)])
+    }
+
+    #[test]
+    fn palette_format_homogeneous_strings_with_state_suffix() {
+        let p = shared_palette();
+        let stone = p.block("minecraft:stone");
+        let oak = p.block("minecraft:oak_log");
+        assert_ne!(oak, BlockId::AIR);
+        // "[axis=y]" suffix must be stripped before the name lookup.
+        let names = ["minecraft:air", "minecraft:stone", "minecraft:oak_log[axis=y]"];
+        let mut vals = vec![0u64; BLOCK_ENTRIES];
+        vals[block_idx(0, 0, 0)] = 2;
+        vals[block_idx(1, 2, 3)] = 1;
+        let s = section_raw(0, list_of_strings("palette", &names), Some(&pack(&vals, 4)));
+        let doc = chunk_doc("minecraft:full", Some(0), vec![s], None);
+        let mut dec = decoder();
+        let mut chunk = Chunk::default();
+        assert!(dec.decode(&doc, &mut chunk).unwrap());
+        assert_eq!(chunk.section_blocks(0).unwrap().palette.len(), 3);
+        assert_eq!(chunk.block(0, 0, 0), oak);
+        assert_eq!(chunk.block(1, 2, 3), stone);
+        assert_eq!(chunk.block(9, 9, 9), BlockId::AIR);
+    }
+
+    #[test]
+    fn palette_format_heterogeneous_wrapped_and_stateful() {
+        let p = shared_palette();
+        let dirt = p.block("minecraft:dirt");
+        let oak = p.block("minecraft:oak_log");
+        let air = p.block("minecraft:air");
+        let palette = list_of_compounds(
+            "palette",
+            vec![
+                wrapped_plain("minecraft:dirt"),
+                stateful("minecraft:oak_log", &[("axis", "y")]),
+                wrapped_plain("minecraft:air"),
+            ],
+        );
+        // 3 entries => 4 bits.
+        let mut vals = vec![0u64; BLOCK_ENTRIES];
+        vals[block_idx(2, 0, 0)] = 1;
+        vals[block_idx(3, 0, 0)] = 2;
+        let s = section_raw(0, palette, Some(&pack(&vals, 4)));
+        let doc = chunk_doc("minecraft:full", Some(0), vec![s], None);
+        let mut dec = decoder();
+        let mut chunk = Chunk::default();
+        assert!(dec.decode(&doc, &mut chunk).unwrap());
+        assert_eq!(chunk.section_blocks(0).unwrap().bits, 4);
+        assert_eq!(chunk.block(0, 0, 0), dirt);
+        assert_eq!(chunk.block(2, 0, 0), oak);
+        assert_eq!(chunk.block(3, 0, 0), air);
+        assert_eq!(chunk.block(4, 0, 0), dirt);
+    }
+
+    #[test]
+    fn palette_format_legacy_name_properties() {
+        let p = shared_palette();
+        let stone = p.block("minecraft:stone");
+        let oak = p.block("minecraft:oak_log");
+        let legacy = |name: &str, props: &[(&str, &str)]| {
+            let mut entries = vec![string("Name", name)];
+            if !props.is_empty() {
+                let pr: Vec<Vec<u8>> = props.iter().map(|(k, v)| string(k, v)).collect();
+                entries.push(compound("Properties", pr));
+            }
+            comp(entries)
+        };
+        let palette = list_of_compounds(
+            "palette",
+            vec![legacy("minecraft:stone", &[]), legacy("minecraft:oak_log", &[("axis", "x")])],
+        );
+        let mut vals = vec![0u64; BLOCK_ENTRIES];
+        vals[block_idx(5, 5, 5)] = 1;
+        let s = section_raw(0, palette, Some(&pack(&vals, 4)));
+        let doc = chunk_doc("minecraft:full", Some(0), vec![s], None);
+        let mut dec = decoder();
+        let mut chunk = Chunk::default();
+        assert!(dec.decode(&doc, &mut chunk).unwrap());
+        assert_eq!(chunk.block(0, 0, 0), stone);
+        assert_eq!(chunk.block(5, 5, 5), oak);
+    }
+
+    #[test]
+    fn section_without_block_states_is_air() {
+        let p = shared_palette();
+        let stone = p.block("minecraft:stone");
+        // Y=-5 has only Y and light data (no block_states, no biomes).
+        let bare = comp(vec![
+            named(1, "Y", &[(-5i8) as u8]),
+            byte_array("BlockLight", &[0u8; 2048]),
+        ]);
+        let with_stone = section_raw(-4, list_of_strings("palette", &["minecraft:stone"]), None);
+        let doc_entries = vec![
+            int("DataVersion", 5023),
+            int("xPos", 0),
+            int("zPos", 0),
+            int("yPos", -5),
+            string("Status", "minecraft:full"),
+            list_of_compounds("sections", vec![bare, with_stone]),
+        ];
+        let mut doc = vec![10u8, 0, 0];
+        doc.extend(comp(doc_entries));
+        let mut dec = decoder();
+        let mut chunk = Chunk::default();
+        assert!(dec.decode(&doc, &mut chunk).unwrap());
+        assert_eq!(chunk.min_section, -5);
+        assert_eq!(chunk.sections.len(), 2);
+        assert_eq!(chunk.section_blocks(0).unwrap().palette, vec![BlockId::AIR]);
+        assert_eq!(chunk.block(3, -79, 3), BlockId::AIR);
+        assert_eq!(chunk.block(3, -64, 3), stone);
+        assert_eq!(chunk.biome(0, -80, 0), BiomeId::PLAINS);
+    }
+
+    /// Realistic 26.x chunk: root key order and section layout as written by the game.
+    #[test]
+    fn realistic_26x_chunk_shape_decodes_and_uses_world_surface() {
+        let p = shared_palette();
+        let bedrock = p.block("minecraft:bedrock");
+        let oak = p.block("minecraft:oak_log");
+        let air = p.block("minecraft:air");
+
+        // Y -5..=19 (25 sections). Y=-5 has no block_states; odd Y carry BlockLight.
+        let mut sections = Vec::new();
+        for y in -5i8..=19 {
+            let mut entries = vec![named(1, "Y", &[y as u8])];
+            entries.push(compound("biomes", vec![list_of_strings("palette", &["minecraft:plains"])]));
+            if y != -5 {
+                let bs = match y {
+                    -4 => {
+                        // Format 1, palette[0] everywhere (no data).
+                        let palette = list_of_strings("palette", &["minecraft:bedrock", "minecraft:stone"]);
+                        vec![palette]
+                    }
+                    2 => {
+                        // Format 2, heterogeneous, one oak log at local (4, 4, 4).
+                        let palette = list_of_compounds(
+                            "palette",
+                            vec![
+                                wrapped_plain("minecraft:air"),
+                                stateful("minecraft:oak_log", &[("axis", "y")]),
+                            ],
+                        );
+                        let mut vals = vec![0u64; BLOCK_ENTRIES];
+                        vals[block_idx(4, 4, 4)] = 1;
+                        vec![palette, long_array("data", &pack(&vals, 4))]
+                    }
+                    _ => vec![list_of_strings("palette", &["minecraft:air"])],
+                };
+                entries.push(compound("block_states", bs));
+            }
+            if y % 2 != 0 {
+                entries.push(byte_array("BlockLight", &[0u8; 2048]));
+            }
+            sections.push(comp(entries));
+        }
+
+        // Heightmap: absolute top+1 = 64 + (i % 40), min_y = -80, so raw = 144 + (i % 40).
+        let mut ws = [0u64; 256];
+        for (i, v) in ws.iter_mut().enumerate() {
+            *v = 144 + (i as u64 % 40);
+        }
+        let other = [1u64; 256];
+        let ws_longs = heightmap_longs(&ws);
+        let other_longs = heightmap_longs(&other);
+
+        let block_tick = comp(vec![
+            string("i", "minecraft:water"),
+            int("t", 2),
+            int("p", 0),
+            int("x", 196),
+            int("y", -60),
+            int("z", -108),
+        ]);
+        let post: Vec<Vec<u8>> = (0..25).map(|_| vec![0u8, 0, 0, 0, 0]).collect();
+        let mut post_payload = vec![9u8];
+        post_payload.extend_from_slice(&(post.len() as i32).to_be_bytes());
+        for item in post {
+            post_payload.extend_from_slice(&item);
+        }
+
+        let entries = vec![
+            int("xPos", 12),
+            int("yPos", -5),
+            list_of_compounds("block_ticks", vec![block_tick]),
+            int("zPos", -7),
+            named(4, "InhabitedTime", &1_234_567i64.to_be_bytes()),
+            named(1, "isLightOn", &[1]),
+            named(9, "PostProcessing", &post_payload),
+            string("Status", "minecraft:full"),
+            int("DataVersion", 5023),
+            compound(
+                "structures",
+                vec![compound("References", vec![]), compound("starts", vec![])],
+            ),
+            list_of_compounds("fluid_ticks", vec![]),
+            named(9, "block_entities", &[0u8, 0, 0, 0, 0]),
+            compound(
+                "Heightmaps",
+                vec![
+                    long_array("MOTION_BLOCKING", &other_longs),
+                    long_array("MOTION_BLOCKING_NO_LEAVES", &other_longs),
+                    long_array("OCEAN_FLOOR", &other_longs),
+                    long_array("WORLD_SURFACE", &ws_longs),
+                ],
+            ),
+            int("starlight.light_version", 9),
+            named(4, "LastUpdate", &987_654i64.to_be_bytes()),
+            list_of_compounds("sections", sections),
+        ];
+        let mut doc = vec![10u8, 0, 0];
+        doc.extend(comp(entries));
+
+        let mut dec = decoder();
+        let mut chunk = Chunk::default();
+        assert!(dec.decode(&doc, &mut chunk).unwrap());
+        assert_eq!(chunk.data_version, 5023);
+        assert_eq!((chunk.cx, chunk.cz), (12, -7));
+        assert_eq!(chunk.min_section, -5);
+        assert_eq!(chunk.sections.len(), 25);
+        assert_eq!((chunk.min_y(), chunk.max_y()), (-80, 320));
+
+        // Surface comes from WORLD_SURFACE, not from a scan.
+        assert!(!chunk.surface_computed);
+        for z in 0..16u32 {
+            for x in 0..16u32 {
+                let i = (x + z * 16) as i32;
+                assert_eq!(chunk.surface_y(x, z), 64 + i % 40, "surface at {x},{z}");
+            }
+        }
+
+        assert_eq!(chunk.block(0, -80, 0), air); // Y=-5, no block_states
+        assert_eq!(chunk.block(0, -64, 0), bedrock); // Y=-4, format 1, no data
+        assert_eq!(chunk.block(4, 36, 4), oak); // Y=2, format 2, bits 4
+        assert_eq!(chunk.block(0, 36, 0), air);
+        assert_eq!(chunk.block(0, 320, 0), air);
+        assert_eq!(chunk.biome(0, 0, 0), p.biome("minecraft:plains"));
+    }
+
+    // ---- lazy resolution ----
+
+    /// Number of names in a palette (ids are dense from 0).
+    fn palette_len(p: &Palette) -> usize {
+        (0u16..).take_while(|&i| p.block_name(BlockId(i)).is_some()).count()
+    }
+
+    /// Three sections with different palette widths, a palette-less block section and biomes,
+    /// checked for every block and biome against the source grids (not against another decode).
+    #[test]
+    fn lazy_resolution_matches_expected_for_every_block() {
+        let p = shared_palette();
+        let names0: Vec<String> = (0..5).map(|i| format!("minecraft:lazy_a_{i}")).collect();
+        let refs0: Vec<&str> = names0.iter().map(String::as_str).collect();
+        let names1: Vec<String> = (0..17).map(|i| format!("minecraft:lazy_b_{i}")).collect();
+        let refs1: Vec<&str> = names1.iter().map(String::as_str).collect();
+        let v0: Vec<u64> = (0..BLOCK_ENTRIES).map(|i| ((i * 3) % 5) as u64).collect();
+        let v1: Vec<u64> = (0..BLOCK_ENTRIES).map(|i| ((i * 7 + 1) % 17) as u64).collect();
+        let b_names = ["minecraft:plains", "minecraft:desert", "minecraft:ocean"];
+        let cells0: Vec<u64> = (0..BIOME_ENTRIES).map(|i| (i % 3) as u64).collect();
+
+        let s_a = section(-1, &refs0, Some(&pack(&v0, 4)), &b_names, Some(&pack(&cells0, 2)));
+        let s_b = section(0, &refs1, Some(&pack(&v1, 5)), &["minecraft:plains"], None);
+        let s_c = section(1, &["minecraft:stone"], None, &["minecraft:desert", "minecraft:plains"], None);
+        let doc = chunk_doc("minecraft:full", Some(-1), vec![s_a, s_b, s_c], None);
+
+        let mut dec = decoder();
+        let mut chunk = Chunk::default();
+        assert!(dec.decode(&doc, &mut chunk).unwrap());
+        for y in -16..32i32 {
+            let sec = y.div_euclid(16);
+            let ly = y.rem_euclid(16) as usize;
+            for z in 0..16u32 {
+                for x in 0..16u32 {
+                    let idx = (ly << 8) | (z as usize) << 4 | x as usize;
+                    let want = match sec {
+                        -1 => p.block(&names0[v0[idx] as usize]),
+                        0 => p.block(&names1[v1[idx] as usize]),
+                        _ => p.block("minecraft:stone"),
+                    };
+                    assert_eq!(chunk.block(x, y, z), want, "block at {x},{y},{z}");
+                    let cell = (ly >> 2) << 4 | (z as usize >> 2) << 2 | (x as usize >> 2);
+                    let want_b = match sec {
+                        -1 => p.biome(b_names[cells0[cell] as usize]),
+                        0 => p.biome("minecraft:plains"),
+                        _ => p.biome("minecraft:desert"),
+                    };
+                    assert_eq!(chunk.biome(x, y, z), want_b, "biome at {x},{y},{z}");
+                }
+            }
+        }
+    }
+
+    /// Copy decode with sections resolved top-down must equal a `decode_owned` decode resolved
+    /// bottom-up. Also a truncated buffer through `decode_owned` is an error, not a panic.
+    #[test]
+    fn lazy_order_and_decode_owned_match_copy_decode() {
+        let names = ["minecraft:air", "minecraft:stone", "minecraft:dirt"];
+        let mut v = vec![0u64; BLOCK_ENTRIES];
+        for (i, e) in v.iter_mut().enumerate() {
+            *e = (i % 3) as u64;
+        }
+        let secs: Vec<Vec<u8>> = (0..4)
+            .map(|y| section(y, &names, Some(&pack(&v, 4)), &["minecraft:plains", "minecraft:desert"], None))
+            .collect();
+        let doc = chunk_doc("minecraft:full", Some(0), secs, None);
+
+        let mut dec = decoder();
+        let mut a = Chunk::default();
+        assert!(dec.decode(&doc, &mut a).unwrap());
+        let mut b = Chunk::default();
+        let mut owned = doc.clone();
+        assert!(dec.decode_owned(&mut owned, &mut b).unwrap());
+        for i in (0..a.sections.len()).rev() {
+            a.section_blocks(i);
+            a.section_biomes(i);
+        }
+        for i in 0..b.sections.len() {
+            b.section_blocks(i);
+            b.section_biomes(i);
+        }
+        assert_eq!(a.sections.len(), b.sections.len());
+        for i in 0..a.sections.len() {
+            assert_eq!(a.section_blocks(i), b.section_blocks(i), "blocks of section {i}");
+            assert_eq!(a.section_biomes(i), b.section_biomes(i), "biomes of section {i}");
+        }
+        assert_eq!(a.surface, b.surface);
+        assert_eq!(a.block(1, 17, 0), dec.palette.block("minecraft:dirt"));
+
+        let mut cut = doc[..doc.len() / 2].to_vec();
+        assert!(dec.decode_owned(&mut cut, &mut b).is_err());
+    }
+
+    /// A section that is never read must not intern its names: checked on a fresh palette, the
+    /// id count only grows when a section that uses a new name is first read.
+    #[test]
+    fn untouched_sections_are_never_interned() {
+        let palette = Arc::new(Palette::builtin());
+        let stone = palette.block("minecraft:stone");
+        let before = palette_len(&palette);
+
+        let s0 = section(0, &["minecraft:stone"], None, &["minecraft:plains"], None);
+        let s1 = section(1, &["minecraft:lazy_untouched_probe"], None, &["minecraft:plains"], None);
+        // A heightmap keeps the surface scan (which resolves every section) out of the decode.
+        let hm = heightmap_longs(&[1u64; 256]);
+        let doc = chunk_doc("minecraft:full", Some(0), vec![s0, s1], Some(&hm));
+        let mut dec = ChunkDecoder::new(Arc::clone(&palette));
+        let mut chunk = Chunk::default();
+        assert!(dec.decode(&doc, &mut chunk).unwrap());
+        assert_eq!(palette_len(&palette), before, "decode alone must not intern anything");
+
+        assert_eq!(chunk.block(3, 3, 3), stone);
+        assert_eq!(palette_len(&palette), before, "reading section 0 must not intern section 1");
+        assert!(!chunk.names.borrow().blocks.contains_key(&b"minecraft:lazy_untouched_probe"[..]));
+
+        assert_eq!(chunk.block(0, 16, 0), palette.block("minecraft:lazy_untouched_probe"));
+        assert_eq!(palette_len(&palette), before + 1);
     }
 }

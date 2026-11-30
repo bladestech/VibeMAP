@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::fs;
 use std::io::{self, Cursor, ErrorKind};
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -43,9 +44,16 @@ pub fn encode(img: &Image, fmt: Format, out: &mut Vec<u8>) -> Result<()> {
     }
     out.clear();
     match fmt {
-        Format::WebpLossless => image_webp::WebPEncoder::new(&mut *out)
-            .encode(&img.rgba, img.width, img.height, image_webp::ColorType::Rgba8)
-            .map_err(|e| RenderError::Encode(e.to_string())),
+        Format::WebpLossless => match webp_preset() {
+            None => encode_image_webp(img, out),
+            Some(preset) => match encode_libwebp(img, preset, out) {
+                Ok(()) => Ok(()),
+                Err(_) => {
+                    out.clear();
+                    encode_image_webp(img, out)
+                }
+            },
+        },
         Format::Png => {
             let mut enc = png::Encoder::new(&mut *out, img.width, img.height);
             enc.set_color(png::ColorType::Rgba);
@@ -57,6 +65,94 @@ pub fn encode(img: &Image, fmt: Format, out: &mut Vec<u8>) -> Result<()> {
             writer.finish().map_err(|e| RenderError::Encode(e.to_string()))
         }
     }
+}
+
+/// Lossless WebP encoder selection. The default (`VIBEMAP_WEBP` unset, or `image` / `default`) is the
+/// pure-Rust `image-webp` encoder, because no libwebp configuration met the CPU budget of at most 2x its
+/// encode time (see the measurements below). The libwebp presets trade CPU for size and are opt-in.
+///
+/// Measured on 169 real lod-0 tiles (512x512 RGBA, opaque terrain), single thread, release build,
+/// `cargo run --release --example encode_bench -p vibemap-render -- <dir>`. Reference: image-webp
+/// lossless, 2.4 ms/tile, 238.6 KB/tile. All presets are pixel-exact lossless round trips. Timings are
+/// noisy (about +-30% between runs on the same machine); sizes are deterministic.
+///
+/// | `VIBEMAP_WEBP` | libwebp config     | ms/tile | KB/tile | size vs image-webp | CPU vs image-webp |
+/// |----------------|--------------------|---------|---------|--------------------|-------------------|
+/// | `image` (default) | image-webp      | 2.4     | 238.6   | 1.000x             | 1x                |
+/// | `fast`         | method 0, q 0      | 12.3    | 146.8   | 0.615x             | 5x                |
+/// | `balanced`     | method 2, q 25     | 25.2    | 79.8    | 0.334x             | 10x               |
+/// | `small`        | method 2, q 75     | 55.7    | 70.1    | 0.294x             | 23x               |
+/// | `max`          | method 2, q 100    | 86.8    | 69.5    | 0.291x             | 36x               |
+///
+/// Near-lossless (60/80) is lossy and is not offered. `exact` is always on so that RGB under alpha-0
+/// pixels is preserved and the round trip is pixel-exact.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebpPreset {
+    Fast,
+    Balanced,
+    Small,
+    Max,
+}
+
+impl WebpPreset {
+    /// libwebp `method` (0 = fastest, 6 = slowest/smallest).
+    fn method(self) -> i32 {
+        match self {
+            WebpPreset::Fast => 0,
+            WebpPreset::Balanced | WebpPreset::Small | WebpPreset::Max => 2,
+        }
+    }
+
+    /// libwebp `quality` (effort in lossless mode, 0..=100).
+    fn quality(self) -> f32 {
+        match self {
+            WebpPreset::Fast => 0.0,
+            WebpPreset::Balanced => 25.0,
+            WebpPreset::Small => 75.0,
+            WebpPreset::Max => 100.0,
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "fast" => Some(WebpPreset::Fast),
+            "balanced" => Some(WebpPreset::Balanced),
+            "small" => Some(WebpPreset::Small),
+            "max" => Some(WebpPreset::Max),
+            _ => None,
+        }
+    }
+}
+
+/// The lossless WebP encoder in effect for this process, read once from `VIBEMAP_WEBP`.
+/// `None` means the pure-Rust `image-webp` encoder.
+pub fn webp_preset() -> Option<WebpPreset> {
+    static PRESET: OnceLock<Option<WebpPreset>> = OnceLock::new();
+    *PRESET.get_or_init(|| std::env::var("VIBEMAP_WEBP").ok().and_then(|v| WebpPreset::parse(&v)))
+}
+
+/// Lossless WebP via libwebp. Errors are returned so the caller can fall back to `image-webp`.
+fn encode_libwebp(img: &Image, preset: WebpPreset, out: &mut Vec<u8>) -> Result<()> {
+    let mut cfg = webp::WebPConfig::new()
+        .map_err(|()| RenderError::Encode("libwebp config init failed".into()))?;
+    cfg.lossless = 1;
+    cfg.method = preset.method();
+    cfg.quality = preset.quality();
+    // exact = 1 keeps RGB under alpha-0 pixels. Without it libwebp rewrites them (for compression),
+    // so the output would not be a pixel-exact round trip.
+    cfg.exact = 1;
+    let mem = webp::Encoder::from_rgba(&img.rgba, img.width, img.height)
+        .encode_advanced(&cfg)
+        .map_err(|e| RenderError::Encode(format!("libwebp: {e:?}")))?;
+    out.extend_from_slice(&mem);
+    Ok(())
+}
+
+/// Lossless WebP via the pure-Rust `image-webp` encoder (fallback).
+fn encode_image_webp(img: &Image, out: &mut Vec<u8>) -> Result<()> {
+    image_webp::WebPEncoder::new(&mut *out)
+        .encode(&img.rgba, img.width, img.height, image_webp::ColorType::Rgba8)
+        .map_err(|e| RenderError::Encode(e.to_string()))
 }
 
 /// Decode a tile. The result is always RGBA8; any size is accepted (the caller checks).
@@ -253,6 +349,58 @@ mod tests {
             assert_eq!((back.width, back.height), (67, 45), "{fmt:?}");
             assert_eq!(back.rgba, img.rgba, "{fmt:?}");
         }
+    }
+
+    fn opaque_pattern(w: u32, h: u32) -> Image {
+        let mut img = pattern(w, h);
+        for px in img.rgba.as_chunks_mut::<4>().0 {
+            px[3] = 255;
+        }
+        img
+    }
+
+    #[test]
+    fn libwebp_lossless_is_exact_for_opaque_and_transparent() {
+        for img in [opaque_pattern(97, 61), pattern(97, 61), Image::new(3, 5)] {
+            for preset in [WebpPreset::Fast, WebpPreset::Balanced, WebpPreset::Small, WebpPreset::Max] {
+                let mut buf = Vec::new();
+                encode_libwebp(&img, preset, &mut buf).unwrap();
+                let back = decode(&buf, Format::WebpLossless).unwrap();
+                assert_eq!((back.width, back.height), (img.width, img.height), "{preset:?}");
+                assert_eq!(back.rgba, img.rgba, "{preset:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn libwebp_and_image_webp_outputs_both_decode() {
+        let img = pattern(40, 24);
+        let mut lib = Vec::new();
+        encode_libwebp(&img, WebpPreset::Balanced, &mut lib).unwrap();
+        let mut fallback = Vec::new();
+        encode_image_webp(&img, &mut fallback).unwrap();
+        assert_ne!(lib, fallback);
+        for bytes in [&lib, &fallback] {
+            assert_eq!(decode(bytes, Format::WebpLossless).unwrap().rgba, img.rgba);
+        }
+    }
+
+    #[test]
+    fn libwebp_rejects_truncated_input_on_decode() {
+        let mut buf = Vec::new();
+        encode_libwebp(&pattern(64, 64), WebpPreset::Fast, &mut buf).unwrap();
+        buf.truncate(buf.len() / 2);
+        assert!(decode(&buf, Format::WebpLossless).is_err());
+    }
+
+    #[test]
+    fn preset_parsing_is_case_insensitive_and_defaults_safely() {
+        assert_eq!(WebpPreset::parse(" Fast "), Some(WebpPreset::Fast));
+        assert_eq!(WebpPreset::parse("SMALL"), Some(WebpPreset::Small));
+        assert_eq!(WebpPreset::parse("max"), Some(WebpPreset::Max));
+        assert_eq!(WebpPreset::parse("balanced"), Some(WebpPreset::Balanced));
+        assert_eq!(WebpPreset::parse("bogus"), None);
+        assert_eq!(WebpPreset::parse(""), None);
     }
 
     #[test]

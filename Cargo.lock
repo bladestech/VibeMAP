@@ -1439,6 +1439,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "axum",
+ "getrandom",
  "mime_guess",
  "parking_lot",
  "rust-embed",
@@ -1446,6 +1447,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-stream",
+ "tower",
  "tower-http",
  "tracing",
  "vibemap-markers",

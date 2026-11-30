@@ -51,11 +51,15 @@ pub struct RenderOptions {
     /// Max translucent layers blended before giving up.
     pub max_translucent: u8,
     pub biome_tint: bool,
+    /// Radius in columns of the box blur applied to grass/foliage/water biome colours, so tints
+    /// fade across biome borders instead of stepping. 0 = off (exact per-block tints). Capped at
+    /// 16 (one chunk). Only applies when `biome_tint` is on.
+    pub biome_blend: u8,
 }
 
 impl Default for RenderOptions {
     fn default() -> Self {
-        Self { shading: true, max_water_depth: 24, max_translucent: 8, biome_tint: true }
+        Self { shading: true, max_water_depth: 24, max_translucent: 8, biome_tint: true, biome_blend: 4 }
     }
 }
 
@@ -201,6 +205,280 @@ fn water_rgb(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u32, top
     std::array::from_fn(|i| (floor[i] * (1000 - a) + water[i] * a + 500) / 1000)
 }
 
+// ---- biome blending ----
+//
+// With blending on, a column's colour is kept symbolically: `Lin` is a channel-wise linear form
+// in four colours (constant, grass, foliage, water). The walk is linear in the tint colours (tint
+// multiplies a block colour, water mixes towards the water colour, compositing uses constant
+// weights), so the column's colour is exactly `k + g*G + f*F + w*W` for the tints G, F, W that
+// apply to it. The tints are then replaced by a box blur over the region's biome grid, and the
+// colour is evaluated per column. Float rounding differs from the integer walk by about 1 unit.
+
+/// Region width in columns (32 chunks of 16).
+const BLEND_N: usize = 512;
+/// Largest effective blur radius: one chunk, so the 3x3 chunk neighbourhood always covers it.
+const BLEND_MAX_RADIUS: usize = 16;
+
+/// Biome sample of one column: grass RGB, foliage RGB, water RGB, then 1 when the sample is valid.
+type Sample = [u8; 10];
+
+#[derive(Clone, Copy, Default)]
+struct Lin {
+    k: [f32; 3],
+    g: [f32; 3],
+    f: [f32; 3],
+    w: [f32; 3],
+}
+
+impl Lin {
+    #[inline]
+    fn scaled(self, s: f32) -> Self {
+        Self { k: self.k.map(|v| v * s), g: self.g.map(|v| v * s), f: self.f.map(|v| v * s), w: self.w.map(|v| v * s) }
+    }
+
+    #[inline]
+    fn add(self, o: Self) -> Self {
+        let sum = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|i| a[i] + b[i]);
+        Self { k: sum(self.k, o.k), g: sum(self.g, o.g), f: sum(self.f, o.f), w: sum(self.w, o.w) }
+    }
+
+    /// Evaluates with tints `t = [grass RGB, foliage RGB, water RGB]`.
+    #[inline]
+    fn eval(&self, t: &[f32; 9]) -> [f32; 3] {
+        std::array::from_fn(|i| self.k[i] + self.g[i] * t[i] + self.f[i] * t[3 + i] + self.w[i] * t[6 + i])
+    }
+}
+
+/// Symbolic counterpart of `Column` for the blended path.
+#[derive(Clone, Copy, Default)]
+struct LinColumn {
+    lin: Lin,
+    height: i32,
+    alpha: u8,
+    water: bool,
+}
+
+/// Per-region record of one column, filled chunk by chunk before the blur.
+#[derive(Clone, Copy, Default)]
+struct BlendCol {
+    lin: Lin,
+    height: i32,
+    alpha: u8,
+    water: bool,
+    present: bool,
+}
+
+/// Like `tinted_rgb`, but symbolic: the tint is a coefficient instead of a colour.
+#[inline]
+fn tinted_lin(opts: &RenderOptions, c: &BlockColor) -> Lin {
+    let base: [f32; 3] = std::array::from_fn(|i| f32::from(c.rgba[i]));
+    match (opts.biome_tint, c.tint) {
+        (true, Tint::Grass) => Lin { g: base.map(|v| v / 255.0), ..Lin::default() },
+        (true, Tint::Foliage) => Lin { f: base.map(|v| v / 255.0), ..Lin::default() },
+        _ => Lin { k: base, ..Lin::default() },
+    }
+}
+
+/// Symbolic `water_rgb`: the water colour is the column's blended water tint.
+fn water_lin(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u32, top: i32, z: u32, c: &BlockColor) -> Lin {
+    let water = if opts.biome_tint {
+        Lin { w: [1.0; 3], ..Lin::default() }
+    } else {
+        Lin { k: std::array::from_fn(|i| f32::from(c.rgba[i])), ..Lin::default() }
+    };
+    let min_y = chunk.min_y();
+    let mut y = top;
+    let mut depth = 0u32;
+    while y >= min_y {
+        let id = chunk.block(x, y, z);
+        if !is_water(id, &palette.color(id)) {
+            break;
+        }
+        depth += 1;
+        y -= 1;
+    }
+    let depth = depth.min(u32::from(opts.max_water_depth));
+    let mut floor: Option<Lin> = None;
+    while y >= min_y {
+        let id = chunk.block(x, y, z);
+        let fc = palette.color(id);
+        if fc.is_invisible() || is_water(id, &fc) {
+            y -= 1;
+            continue;
+        }
+        floor = Some(tinted_lin(opts, &fc));
+        break;
+    }
+    let Some(floor) = floor else { return water };
+    let a = (550 + depth * 30).min(920) as f32 / 1000.0;
+    floor.scaled(1.0 - a).add(water.scaled(a))
+}
+
+/// Symbolic `walk_column`, same rules, with tints left as coefficients.
+fn walk_column_lin(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u32, z: u32) -> LinColumn {
+    let min_y = chunk.min_y();
+    let top = chunk.surface_y(x, z).clamp(min_y, chunk.max_y());
+    let mut y = top - 1;
+    let mut height: Option<i32> = None;
+    let mut acc = Lin::default();
+    let mut acc_a = 0u32;
+    let mut layers = 0u8;
+    while y >= min_y {
+        let id = chunk.block(x, y, z);
+        let c = palette.color(id);
+        if c.is_invisible() {
+            y -= 1;
+            continue;
+        }
+        let h = *height.get_or_insert(y + 1);
+        if is_water(id, &c) {
+            let base = water_lin(chunk, palette, opts, x, y, z, &c);
+            return finish_lin(acc, acc_a, base, h, true);
+        }
+        let base = tinted_lin(opts, &c);
+        if c.is_opaque() {
+            return finish_lin(acc, acc_a, base, h, false);
+        }
+        if layers < opts.max_translucent {
+            let w = mul255(u32::from(c.rgba[3]), 255 - acc_a);
+            acc = acc.add(base.scaled(w as f32 / 255.0));
+            acc_a += w;
+            layers += 1;
+        }
+        y -= 1;
+    }
+    match height {
+        Some(h) if acc_a > 0 => LinColumn {
+            lin: acc.scaled(255.0 / acc_a as f32),
+            height: h,
+            alpha: acc_a.min(255) as u8,
+            water: false,
+        },
+        Some(h) => LinColumn { lin: Lin::default(), height: h, alpha: 0, water: false },
+        None => LinColumn { lin: Lin::default(), height: min_y, alpha: 0, water: false },
+    }
+}
+
+#[inline]
+fn finish_lin(acc: Lin, acc_a: u32, base: Lin, height: i32, water: bool) -> LinColumn {
+    let rest = (255 - acc_a) as f32 / 255.0;
+    LinColumn { lin: acc.add(base.scaled(rest)), height, alpha: 255, water }
+}
+
+/// Biome sample of the column's surface (the biome of the block just below the surface).
+fn sample_biome(chunk: &Chunk, palette: &Palette, x: u32, z: u32) -> Sample {
+    let top = chunk.surface_y(x, z).clamp(chunk.min_y(), chunk.max_y());
+    let y = (top - 1).max(chunk.min_y());
+    let c = palette.biome_colors(chunk.biome(x, y, z));
+    [c.grass[0], c.grass[1], c.grass[2], c.foliage[0], c.foliage[1], c.foliage[2], c.water[0], c.water[1], c.water[2], 1]
+}
+
+/// Box blur of the biome samples of an `n`x`n` grid with radius `r` (`r` <= 16), normalised by
+/// the number of valid samples in each window, so the region edge and absent chunks are excluded
+/// rather than clamped. Calls `f(index, [grass RGB, foliage RGB, water RGB])` for every cell in
+/// row-major order. Running sums: O(1) per cell, no per-cell allocation.
+fn blur_each(
+    samples: &[Sample],
+    n: usize,
+    r: usize,
+    hbuf: &mut [[u16; 10]],
+    colsum: &mut [[u32; 10]],
+    mut f: impl FnMut(usize, &[f32; 9]),
+) {
+    // Horizontal pass: window sums along each row. Sums fit u16 (33 samples of at most 255).
+    for z in 0..n {
+        let row = &samples[z * n..(z + 1) * n];
+        let mut s = [0u32; 10];
+        for sm in &row[..(r + 1).min(n)] {
+            add_sample(&mut s, sm, 1);
+        }
+        for x in 0..n {
+            hbuf[z * n + x] = std::array::from_fn(|k| s[k] as u16);
+            if x + 1 + r < n {
+                add_sample(&mut s, &row[x + 1 + r], 1);
+            }
+            if x >= r {
+                add_sample(&mut s, &row[x - r], -1);
+            }
+        }
+    }
+    // Vertical pass: running window over rows, evaluated row by row.
+    colsum.fill([0; 10]);
+    for row in hbuf.chunks_exact(n).take(r.min(n - 1) + 1) {
+        for (c, h) in colsum.iter_mut().zip(row) {
+            for k in 0..10 {
+                c[k] += u32::from(h[k]);
+            }
+        }
+    }
+    for z in 0..n {
+        for (x, s) in colsum.iter().enumerate() {
+            let mut t = [0f32; 9];
+            if s[9] > 0 {
+                let inv = 1.0 / s[9] as f32;
+                for k in 0..9 {
+                    t[k] = s[k] as f32 * inv;
+                }
+            }
+            f(z * n + x, &t);
+        }
+        if z + 1 + r < n {
+            for (c, h) in colsum.iter_mut().zip(&hbuf[(z + 1 + r) * n..(z + 2 + r) * n]) {
+                for k in 0..10 {
+                    c[k] += u32::from(h[k]);
+                }
+            }
+        }
+        if z >= r {
+            for (c, h) in colsum.iter_mut().zip(&hbuf[(z - r) * n..(z - r + 1) * n]) {
+                for k in 0..10 {
+                    c[k] -= u32::from(h[k]);
+                }
+            }
+        }
+    }
+}
+
+/// Adds (`sign` = +1) or removes (`sign` = -1) one sample to the window sums. Colours count only
+/// when the sample is valid, so invalid samples contribute nothing to either sums or count.
+#[inline]
+fn add_sample(s: &mut [u32; 10], sm: &Sample, sign: i32) {
+    let v = u32::from(sm[9]);
+    for k in 0..9 {
+        let d = u32::from(sm[k]) * v;
+        if sign > 0 {
+            s[k] += d;
+        } else {
+            s[k] -= d;
+        }
+    }
+    if sign > 0 {
+        s[9] += v;
+    } else {
+        s[9] -= v;
+    }
+}
+
+/// Blurs the tints and evaluates every present column into `out` (`Column` with blended colour).
+fn evaluate_blend(
+    cols: &[BlendCol],
+    samples: &[Sample],
+    r: usize,
+    hbuf: &mut [[u16; 10]],
+    colsum: &mut [[u32; 10]],
+    out: &mut [Column],
+) {
+    blur_each(samples, BLEND_N, r, hbuf, colsum, |idx, t| {
+        let c = &cols[idx];
+        if !c.present {
+            out[idx] = Column::default();
+            return;
+        }
+        let rgb = c.lin.eval(t).map(|v| (v + 0.5).clamp(0.0, 255.0) as u8);
+        out[idx] = Column { rgba: [rgb[0], rgb[1], rgb[2], c.alpha], height: c.height, water: c.water };
+    });
+}
+
 /// Apply north-neighbour shading to a chunk's columns and write them into `tile` at the
 /// chunk's position within its region (`lx, lz` in 0..32). `north` is the row of heights of the
 /// 16 columns directly north (z = -1), or None to compare the top row with itself.
@@ -298,6 +576,12 @@ pub struct RegionRenderer {
     bottom: [[i32; 16]; 32],
     bottom_valid: [bool; 32],
     errors: usize,
+    // Blended path buffers (allocated on first use, 512x512 each; see `ensure_blend_buffers`).
+    blend_cols: Vec<BlendCol>,
+    blend_samples: Vec<Sample>,
+    blend_h: Vec<[u16; 10]>,
+    blend_colsum: Vec<[u32; 10]>,
+    blend_out: Vec<Column>,
 }
 
 impl RegionRenderer {
@@ -313,7 +597,228 @@ impl RegionRenderer {
             bottom: [[0; 16]; 32],
             bottom_valid: [false; 32],
             errors: 0,
+            blend_cols: Vec::new(),
+            blend_samples: Vec::new(),
+            blend_h: Vec::new(),
+            blend_colsum: Vec::new(),
+            blend_out: Vec::new(),
         }
+    }
+
+    /// Effective blur radius: 0 when blending is off (or biome tints are), else `biome_blend` capped.
+    fn blend_radius(&self) -> usize {
+        if self.opts.biome_tint {
+            usize::from(self.opts.biome_blend).min(BLEND_MAX_RADIUS)
+        } else {
+            0
+        }
+    }
+
+    fn ensure_blend_buffers(&mut self) {
+        let n = BLEND_N * BLEND_N;
+        if self.blend_cols.len() != n {
+            self.blend_cols = vec![BlendCol::default(); n];
+            self.blend_samples = vec![[0; 10]; n];
+            self.blend_h = vec![[0; 10]; n];
+            self.blend_out = vec![Column::default(); n];
+            self.blend_colsum = vec![[0; 10]; BLEND_N];
+        }
+    }
+
+    /// Records one decoded chunk (already in `self.chunk`) into the region buffers.
+    fn fill_blend_chunk(&mut self, lx: u32, lz: u32) {
+        for z in 0..16u32 {
+            for x in 0..16u32 {
+                let i = ((lz * 16 + z) as usize) * BLEND_N + (lx * 16 + x) as usize;
+                let lc = walk_column_lin(&self.chunk, &self.palette, &self.opts, x, z);
+                self.blend_cols[i] = BlendCol { lin: lc.lin, height: lc.height, alpha: lc.alpha, water: lc.water, present: true };
+            }
+        }
+        // Biomes are stored per 4x4 block column, so one lookup serves each 4x4 group.
+        for gz in 0..4u32 {
+            for gx in 0..4u32 {
+                let sample = sample_biome(&self.chunk, &self.palette, gx * 4, gz * 4);
+                for z in gz * 4..gz * 4 + 4 {
+                    for x in gx * 4..gx * 4 + 4 {
+                        let i = ((lz * 16 + z) as usize) * BLEND_N + (lx * 16 + x) as usize;
+                        self.blend_samples[i] = sample;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Marks an absent or corrupt chunk: its columns are excluded from the blur and not drawn.
+    fn clear_blend_chunk(&mut self, lx: u32, lz: u32) {
+        for z in 0..16u32 {
+            for x in 0..16u32 {
+                let i = ((lz * 16 + z) as usize) * BLEND_N + (lx * 16 + x) as usize;
+                self.blend_cols[i].present = false;
+                self.blend_samples[i] = [0; 10];
+            }
+        }
+    }
+
+    fn blend_present(&self, lx: u32, lz: u32) -> bool {
+        self.blend_cols[(lz * 16) as usize * BLEND_N + (lx * 16) as usize].present
+    }
+
+    /// Bottom row heights of the chunk above (lz - 1) in the same region, if present.
+    fn row_above(&self, lx: u32, lz: u32) -> Option<[i32; 16]> {
+        let base = (lz * 16 - 1) as usize * BLEND_N + (lx * 16) as usize;
+        if !self.blend_cols[base].present {
+            return None;
+        }
+        Some(std::array::from_fn(|x| self.blend_cols[base + x].height))
+    }
+
+    /// Gathers the blended colours of chunk (lx, lz) into the per-chunk column layout.
+    fn gather_blend(&self, lx: u32, lz: u32) -> [Column; 256] {
+        std::array::from_fn(|i| {
+            let (x, z) = (i % 16, i / 16);
+            self.blend_out[((lz as usize) * 16 + z) * BLEND_N + (lx as usize) * 16 + x]
+        })
+    }
+
+    /// Bottom row heights of the north region's chunk (lx, 31), or None when absent or corrupt.
+    fn load_bottom(&mut self, north: &Region, lx: u32) -> Option<[i32; 16]> {
+        if !self.load(north, lx, 31) {
+            return None;
+        }
+        walk_chunk(&self.chunk, &self.palette, &self.opts, &mut self.cols);
+        Some(bottom_row(&self.cols))
+    }
+
+    /// Full render with blended tints. Every chunk is recorded first, so the blur sees the whole
+    /// region. The blur never reads neighbouring regions: samples outside this region are excluded
+    /// (not clamped), so tints near a region edge can differ slightly from a seamless render.
+    fn render_full_blend(
+        &mut self,
+        region_dir: &Path,
+        rx: i32,
+        rz: i32,
+        region: &Region,
+        tile: &mut Image,
+        radius: usize,
+    ) -> Result<usize> {
+        self.ensure_blend_buffers();
+        let mut north: [Option<[i32; 16]>; 32] = [None; 32];
+        if let Some(nr) = self.open_or_count(region_dir, rx, rz - 1) {
+            for lx in 0..32u32 {
+                north[lx as usize] = self.load_bottom(&nr, lx);
+            }
+        }
+        for lz in 0..32u32 {
+            for lx in 0..32u32 {
+                if self.load(region, lx, lz) {
+                    self.fill_blend_chunk(lx, lz);
+                } else {
+                    self.clear_blend_chunk(lx, lz);
+                }
+            }
+        }
+        self.evaluate_blend(radius);
+        let mut rendered = 0;
+        for lz in 0..32u32 {
+            for lx in 0..32u32 {
+                if !self.blend_present(lx, lz) {
+                    continue;
+                }
+                let north_row = if lz == 0 { north[lx as usize] } else { self.row_above(lx, lz) };
+                let cols = self.gather_blend(lx, lz);
+                shade_and_blit(&cols, north_row.as_ref(), &self.opts, lx, lz, tile);
+                rendered += 1;
+            }
+        }
+        Ok(rendered)
+    }
+
+    /// Partial render with blended tints. The wanted chunks (plus the south neighbour, as in the
+    /// plain path) are drawn. Their blur needs the 3x3 chunk neighbourhood, so those chunks are
+    /// decoded too. Neighbours in other regions are not, so the blur there excludes them, exactly
+    /// as the full render does at a region edge. Cost: up to 9 decodes per wanted chunk.
+    fn render_partial_blend(
+        &mut self,
+        region_dir: &Path,
+        rx: i32,
+        rz: i32,
+        region: Option<&Region>,
+        list: &[(u32, u32)],
+        tile: &mut Image,
+    ) -> Result<usize> {
+        self.ensure_blend_buffers();
+        let radius = self.blend_radius();
+        let mut want = [false; 1024];
+        for &(lx, lz) in list {
+            if lx >= 32 || lz >= 32 {
+                continue;
+            }
+            want[(lz * 32 + lx) as usize] = true;
+            if lz + 1 < 32 {
+                want[((lz + 1) * 32 + lx) as usize] = true;
+            }
+        }
+        let mut fill = [false; 1024];
+        for idx in (0..1024usize).filter(|&i| want[i]) {
+            let (lx, lz) = ((idx % 32) as i32, (idx / 32) as i32);
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let (nx, nz) = (lx + dx, lz + dz);
+                    if (0..32).contains(&nx) && (0..32).contains(&nz) {
+                        fill[(nz * 32 + nx) as usize] = true;
+                    }
+                }
+            }
+        }
+
+        // Forget the previous render's records: only chunks decoded below may be present.
+        for c in &mut self.blend_cols {
+            c.present = false;
+        }
+        self.blend_samples.fill([0; 10]);
+
+        let mut north: [Option<[i32; 16]>; 32] = [None; 32];
+        let north_region = if want[..32].iter().any(|&w| w) { self.open_or_count(region_dir, rx, rz - 1) } else { None };
+        if let Some(nr) = north_region {
+            for lx in 0..32u32 {
+                if want[lx as usize] {
+                    north[lx as usize] = self.load_bottom(&nr, lx);
+                }
+            }
+        }
+        for idx in (0..1024usize).filter(|&i| fill[i]) {
+            let (lx, lz) = ((idx % 32) as u32, (idx / 32) as u32);
+            let Some(cur) = region.filter(|reg| reg.chunk_present(lx, lz)) else { continue };
+            if self.load(cur, lx, lz) {
+                self.fill_blend_chunk(lx, lz);
+            }
+        }
+        self.evaluate_blend(radius);
+
+        let mut rendered = 0;
+        for idx in (0..1024usize).filter(|&i| want[i]) {
+            let (lx, lz) = ((idx % 32) as u32, (idx / 32) as u32);
+            if !self.blend_present(lx, lz) {
+                clear_chunk(tile, lx, lz);
+                continue;
+            }
+            let north_row = if lz == 0 { north[lx as usize] } else { self.row_above(lx, lz) };
+            let cols = self.gather_blend(lx, lz);
+            shade_and_blit(&cols, north_row.as_ref(), &self.opts, lx, lz, tile);
+            rendered += 1;
+        }
+        Ok(rendered)
+    }
+
+    fn evaluate_blend(&mut self, radius: usize) {
+        evaluate_blend(
+            &self.blend_cols,
+            &self.blend_samples,
+            radius,
+            &mut self.blend_h,
+            &mut self.blend_colsum,
+            &mut self.blend_out,
+        );
     }
 
     /// Number of corrupt chunks (failed decompression or NBT decoding) seen by the last
@@ -354,6 +859,10 @@ impl RegionRenderer {
     ) -> Result<usize> {
         tile.rgba.fill(0);
         let Some(region) = region else { return Ok(0) };
+        let radius = self.blend_radius();
+        if radius > 0 {
+            return self.render_full_blend(region_dir, rx, rz, region, tile, radius);
+        }
         self.bottom_valid = [false; 32];
 
         // Row 0 shades against the bottom row of the region to the north (not blitted).
@@ -395,6 +904,9 @@ impl RegionRenderer {
         list: &[(u32, u32)],
         tile: &mut Image,
     ) -> Result<usize> {
+        if self.blend_radius() > 0 {
+            return self.render_partial_blend(region_dir, rx, rz, region, list, tile);
+        }
         // Each requested chunk also re-renders its south neighbour in the same region, because
         // that neighbour's top row shades against this chunk. A south neighbour in the region
         // below (lz = 31) is NOT re-rendered: its top row keeps the old shading until that
@@ -468,7 +980,9 @@ impl RegionRenderer {
                 return false;
             }
         }
-        match self.decoder.decode(&self.nbt, &mut self.chunk) {
+        // Zero-copy: the chunk takes the NBT buffer and gives back its previous one, which
+        // read_chunk refills next time.
+        match self.decoder.decode_owned(&mut self.nbt, &mut self.chunk) {
             Ok(full) => full,
             Err(_) => {
                 self.errors += 1;
@@ -545,29 +1059,15 @@ mod tests {
         }
         let bits = bits_for(ids.len());
         let data = if bits == 0 { Vec::new() } else { pack(&raw, bits) };
-        Section {
-            y: y as i8,
-            blocks_palette: ids,
-            blocks_bits: bits as u8,
-            blocks_data: data,
-            biomes_palette: vec![BiomeId::PLAINS],
-            biomes_bits: 0,
-            biomes_data: Vec::new(),
-        }
+        Section::from_resolved(y as i8, ids, bits as u8, data, vec![BiomeId::PLAINS], 0, Vec::new())
     }
 
     /// Chunk with `nsec` sections starting at section `min_section`. Surface is computed from
     /// the non-air blocks (as a WORLD_SURFACE heightmap would).
     fn build_chunk(min_section: i32, nsec: usize, block: impl Fn(u32, i32, u32) -> BlockId) -> Chunk {
-        let mut chunk = Chunk {
-            data_version: 0,
-            cx: 0,
-            cz: 0,
-            min_section,
-            sections: Vec::new(),
-            surface: [min_section * 16; 256],
-            surface_computed: false,
-        };
+        let mut chunk = Chunk::default();
+        chunk.min_section = min_section;
+        chunk.surface = [min_section * 16; 256];
         for s in 0..nsec {
             let y0 = (min_section + s as i32) * 16;
             let mut grid = vec![BlockId::AIR; 4096];
@@ -616,9 +1116,7 @@ mod tests {
                 raw.push(idx as u64);
             }
             let bits = if palette_ids.len() <= 1 { 0 } else { bits_for(palette_ids.len()).min(16) };
-            sec.biomes_palette = palette_ids;
-            sec.biomes_bits = bits as u8;
-            sec.biomes_data = if bits == 0 { Vec::new() } else { pack(&raw, bits) };
+            sec.set_biomes(palette_ids, bits as u8, if bits == 0 { Vec::new() } else { pack(&raw, bits) });
         }
     }
 
@@ -886,6 +1384,11 @@ mod tests {
     /// Chunk NBT (uncompressed): one section Y=-4 with `layers` full layers of `floor` from the
     /// bottom (air above), plains biomes, status full, no heightmap (surface is scanned).
     fn chunk_nbt(cx: i32, cz: i32, layers: u32, floor: &str) -> Vec<u8> {
+        chunk_nbt_biome(cx, cz, layers, floor, "minecraft:plains")
+    }
+
+    /// As `chunk_nbt`, with every biome of the section set to `biome`.
+    fn chunk_nbt_biome(cx: i32, cz: i32, layers: u32, floor: &str, biome: &str) -> Vec<u8> {
         let mut raw = vec![0u64; 4096];
         for (i, v) in raw.iter_mut().enumerate() {
             if (i >> 8) < layers as usize {
@@ -903,7 +1406,7 @@ mod tests {
                 long_array("data", &data),
             ],
         );
-        let biomes = compound("biomes", vec![list_of_strings("palette", &["minecraft:plains"])]);
+        let biomes = compound("biomes", vec![list_of_strings("palette", &[biome])]);
         let section = comp(vec![named(1, "Y", &[(-4i8) as u8]), block_states, biomes]);
         let mut doc = vec![10u8, 0, 0];
         doc.extend(comp(vec![
@@ -1051,6 +1554,212 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    fn render_full_with(dir: &Path, opts: RenderOptions) -> Image {
+        let mut r = RegionRenderer::new(palette(), opts);
+        let mut tile = Image::tile();
+        r.render_region(dir, 0, 0, None, &mut tile).unwrap();
+        tile
+    }
+
+    /// Region with a grass chunk at (0,0) and an eastern chunk at (1,0) with biome `east`.
+    fn two_biome_region(name: &str, east: &str) -> PathBuf {
+        let dir = temp_dir(name);
+        write_region(
+            &dir,
+            0,
+            0,
+            &[
+                (0, 0, zlib(&chunk_nbt(0, 0, 4, "minecraft:grass_block"))),
+                (1, 0, zlib(&chunk_nbt_biome(1, 0, 4, "minecraft:grass_block", east))),
+                (0, 1, zlib(&chunk_nbt(0, 1, 4, "minecraft:grass_block"))),
+                (1, 1, zlib(&chunk_nbt_biome(1, 1, 4, "minecraft:grass_block", east))),
+            ],
+        );
+        dir
+    }
+
+    #[test]
+    fn blend_off_keeps_exact_per_block_tints() {
+        let dir = temp_dir("blend-off");
+        write_region(&dir, 0, 0, &[(0, 0, zlib(&chunk_nbt(0, 0, 4, "minecraft:grass_block")))]);
+        let p = palette();
+        let grass = p.color(p.block("minecraft:grass_block")).rgba;
+        let t = p.biome_colors(BiomeId::PLAINS).grass;
+        let tile = render_full_with(&dir, RenderOptions { biome_blend: 0, ..RenderOptions::default() });
+        let expect = [scale(mul(grass[0], t[0]), 220), scale(mul(grass[1], t[1]), 220), scale(mul(grass[2], t[2]), 220), 255];
+        assert_eq!(px(&tile, 5, 5), expect);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blend_uniform_biome_matches_unblended() {
+        // All plains: the blur is the identity, so the blended render only differs by float rounding.
+        let dir = temp_dir("blend-uniform");
+        write_region(
+            &dir,
+            0,
+            0,
+            &[
+                (0, 0, zlib(&chunk_nbt(0, 0, 4, "minecraft:grass_block"))),
+                (1, 0, zlib(&chunk_nbt(1, 0, 4, "minecraft:stone"))),
+                (0, 1, zlib(&chunk_nbt(0, 1, 3, "minecraft:water"))),
+                (1, 1, zlib(&chunk_nbt(1, 1, 4, "minecraft:glass"))),
+            ],
+        );
+        let off = render_full_with(&dir, RenderOptions { biome_blend: 0, ..RenderOptions::default() });
+        let on = render_full_with(&dir, RenderOptions::default());
+        let mut worst = 0i32;
+        for i in 0..(TILE_SIZE * TILE_SIZE) as usize {
+            let (a, b) = (&off.rgba[i * 4..i * 4 + 4], &on.rgba[i * 4..i * 4 + 4]);
+            assert_eq!(a[3], b[3], "alpha at pixel {i}");
+            for c in 0..3 {
+                worst = worst.max((i32::from(a[c]) - i32::from(b[c])).abs());
+            }
+        }
+        assert!(worst <= 2, "largest channel difference {worst}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn two_biome_border_blends_over_2r_columns() {
+        let dir = two_biome_region("blend-border", "minecraft:desert");
+        let p = palette();
+        let grass = p.color(p.block("minecraft:grass_block")).rgba;
+        let plains = p.biome_colors(BiomeId::PLAINS).grass;
+        let desert = p.biome_colors(p.biome("minecraft:desert")).grass;
+        let tile = render_full_with(&dir, RenderOptions::default());
+        let pure = |t: [u8; 3]| [scale(mul(grass[0], t[0]), 220), scale(mul(grass[1], t[1]), 220), scale(mul(grass[2], t[2]), 220), 255];
+        let (a, b) = (pure(plains), pure(desert));
+        assert_ne!(a, b);
+        // Radius 4: columns 0..=11 see only plains (window ends at 15), 20.. see only desert.
+        // Tolerance 1: the blended path evaluates in floats, the pure reference rounds per step.
+        for x in 0..=11 {
+            assert_near(px(&tile, x, 8), a, 1, &format!("plains at x={x}"));
+        }
+        for x in 20..32 {
+            assert_near(px(&tile, x, 8), b, 1, &format!("desert at x={x}"));
+        }
+        // The transition covers the 2R = 8 columns 12..=19, monotone and in small steps.
+        let mut prev = px(&tile, 11, 8);
+        for x in 12..20u32 {
+            let cur = px(&tile, x, 8);
+            for c in 0..3 {
+                let (lo, hi) = (a[c].min(b[c]), a[c].max(b[c]));
+                assert!(i32::from(cur[c]) >= i32::from(lo) - 1 && i32::from(cur[c]) <= i32::from(hi) + 1, "x={x} channel {c} outside the two biomes");
+                let delta = i32::from(a[c].abs_diff(b[c]));
+                let step = (i32::from(cur[c]) - i32::from(prev[c])).abs();
+                assert!(step <= (delta + 8) / 9 + 1, "x={x} channel {c} step {step} for delta {delta}");
+                // Monotone from plains towards desert (within rounding).
+                if a[c] != b[c] {
+                    let towards = if b[c] > a[c] { i32::from(cur[c]) >= i32::from(prev[c]) - 1 } else { i32::from(cur[c]) <= i32::from(prev[c]) + 1 };
+                    assert!(towards, "x={x} channel {c} not monotone");
+                }
+            }
+            prev = cur;
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn partial_blend_matches_full_across_biome_border() {
+        let dir = two_biome_region("blend-partial", "minecraft:desert");
+        let full = render_full_with(&dir, RenderOptions::default());
+        let mut r = RegionRenderer::new(palette(), RenderOptions::default());
+        for (lx, lz) in [(0u32, 0u32), (1, 0), (0, 1), (1, 1)] {
+            let mut part = Image::tile();
+            assert_eq!(r.render_region(&dir, 0, 0, Some(&[(lx, lz)]), &mut part).unwrap(), 1 + usize::from(lz == 0));
+            assert_chunk_eq(&part, &full, lx, lz);
+            // The south neighbour of the requested chunk is redrawn too; check it as well.
+            if lz == 0 {
+                assert_chunk_eq(&part, &full, lx, lz + 1);
+            }
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn blur_transition_is_gradual_and_excludes_invalid() {
+        // 1-row-high grid of 64 columns: plains left of 32, desert right. Radius 4.
+        let n = 64;
+        let a: Sample = [100, 0, 0, 10, 0, 0, 0, 0, 0, 1];
+        let b: Sample = [200, 0, 0, 10, 0, 0, 0, 0, 0, 1];
+        let samples: Vec<Sample> = (0..n * n).map(|i| if i % n < 32 { a } else { b }).collect();
+        let mut out = vec![[0f32; 9]; n * n];
+        let mut h = vec![[0u16; 10]; n * n];
+        let mut cs = vec![[0u32; 10]; n];
+        blur_each(&samples, n, 4, &mut h, &mut cs, |i, t| out[i] = *t);
+        let row = &out[..n];
+        for (x, t) in row.iter().enumerate().take(28) {
+            assert!((t[0] - 100.0).abs() < 1e-3, "pure plains at {x}");
+        }
+        for (x, t) in row.iter().enumerate().skip(36) {
+            assert!((t[0] - 200.0).abs() < 1e-3, "pure desert at {x}");
+        }
+        for x in 28..36 {
+            assert!(row[x][0] > 100.0 && row[x][0] < 200.0, "mixed at {x}");
+            assert!(row[x][0] >= row[x - 1][0] - 1e-3, "monotone at {x}");
+            assert!(row[x][0] - row[x - 1][0] <= 100.0 / 9.0 + 1e-3, "step at {x}");
+        }
+        // Invalid samples (valid flag 0, garbage colour) are excluded from the average.
+        let mut bad = vec![[255u8, 255, 255, 255, 255, 255, 255, 255, 255, 0]; n * n];
+        bad[4..n].fill(a);
+        blur_each(&bad, n, 2, &mut h, &mut cs, |i, t| out[i] = *t);
+        assert!((out[4][0] - 100.0).abs() < 1e-3, "invalid samples leaked: {:?}", out[4]);
+        assert!((out[5][0] - 100.0).abs() < 1e-3, "invalid samples leaked: {:?}", out[5]);
+    }
+
+    /// Asserts two RGBA pixels agree within `tol` per channel (float path vs integer path).
+    fn assert_near(got: [u8; 4], want: [u8; 4], tol: i32, what: &str) {
+        assert_eq!(got[3], want[3], "{what}: alpha");
+        for c in 0..3 {
+            let d = (i32::from(got[c]) - i32::from(want[c])).abs();
+            assert!(d <= tol, "{what}: {got:?} vs {want:?}");
+        }
+    }
+
+    #[test]
+    fn symbolic_column_matches_direct_walk_for_each_column_type() {
+        let p = palette();
+        let desert = p.biome("minecraft:desert");
+        let grass = p.block("minecraft:grass_block");
+        let stone = p.block("minecraft:stone");
+        let leaves = p.block("minecraft:oak_leaves");
+        let sand = p.block("minecraft:sand");
+        let glass = p.block("minecraft:glass");
+        assert_eq!(p.color(leaves).tint, Tint::Foliage, "leaves must be foliage-tinted for this test");
+        let kinds: Vec<(&str, Chunk)> = vec![
+            // Grass on stone.
+            ("grass", build_chunk(-4, 2, |_, y, _| if y == -61 { grass } else if y < -61 { stone } else { BlockId::AIR })),
+            // Foliage on stone.
+            ("foliage", build_chunk(-4, 2, |_, y, _| if y == -61 { leaves } else if y < -61 { stone } else { BlockId::AIR })),
+            // Water over sand: water mixes towards the water tint, floor is untinted.
+            ("water over sand", build_chunk(-4, 3, |_, y, _| if y < -40 { sand } else if y < -37 { BlockId::WATER } else { BlockId::AIR })),
+            // Translucent glass over grass: the glass layer is untinted, the grass is tinted.
+            ("glass over grass", build_chunk(-4, 2, |_, y, _| if y == -61 { glass } else if y == -62 { grass } else if y < -62 { stone } else { BlockId::AIR })),
+        ];
+        let opts = RenderOptions::default();
+        for (name, mut chunk) in kinds {
+            for biome in [BiomeId::PLAINS, desert] {
+                set_biomes(&mut chunk, |_, _, _| biome);
+                let direct = walk(&chunk, &opts);
+                for z in 0..16u32 {
+                    for x in 0..16u32 {
+                        let t: [f32; 9] = std::array::from_fn(|k| f32::from(sample_biome(&chunk, &p, x, z)[k]));
+                        let lc = walk_column_lin(&chunk, &p, &opts, x, z);
+                        let got = lc.lin.eval(&t);
+                        let d = direct[(x + z * 16) as usize];
+                        assert_eq!(lc.height, d.height, "{name}: height");
+                        assert_eq!(lc.alpha, d.rgba[3], "{name}: alpha");
+                        for c in 0..3 {
+                            let diff = (got[c].round() as i32 - i32::from(d.rgba[c])).abs();
+                            assert!(diff <= 2, "{name} x={x} z={z} channel {c}: symbolic {} vs direct {}", got[c], d.rgba[c]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// Renders the real region `r.0.0` from `VIBEMAP_TEST_REGION_DIR` when set; skipped otherwise.
     #[test]
     fn real_region_renders_mostly_opaque() {
@@ -1062,6 +1771,15 @@ mod tests {
         let mut r = RegionRenderer::new(palette(), RenderOptions::default());
         let mut tile = Image::tile();
         let chunks = r.render_region(&dir, 0, 0, None, &mut tile).unwrap();
+        // Timing: default options (blend on) against the same walk with blending off.
+        let mut off = RegionRenderer::new(palette(), RenderOptions { biome_blend: 0, ..RenderOptions::default() });
+        for (name, rend) in [("blend off", &mut off), ("blend on (default)", &mut r)] {
+            let t0 = std::time::Instant::now();
+            for _ in 0..3 {
+                rend.render_region(&dir, 0, 0, None, &mut tile).unwrap();
+            }
+            eprintln!("timing: {name}: {:?} per full region render (mean of 3)", t0.elapsed() / 3);
+        }
         let opaque = tile.rgba.chunks(4).filter(|p| p[3] == 255).count();
         let ratio = opaque as f64 / f64::from(TILE_SIZE * TILE_SIZE);
         let out = std::env::temp_dir().join("vibemap-real-r.0.0.png");

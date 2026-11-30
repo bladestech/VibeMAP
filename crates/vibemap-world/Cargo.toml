@@ -10,3 +10,6 @@ vibemap-nbt.workspace = true
 vibemap-palette.workspace = true
 thiserror.workspace = true
 rustc-hash.workspace = true
+
+[dev-dependencies]
+vibemap-anvil.workspace = true

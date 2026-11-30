@@ -8,7 +8,7 @@ use crate::state::{RenderState, Stamps};
 use anyhow::{Context, Result};
 use parking_lot::Mutex;
 use rayon::prelude::*;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -17,12 +17,17 @@ use std::time::{Duration, Instant};
 use vibemap_anvil::{Region, RegionPos, list_regions};
 use vibemap_palette::{Palette, PaletteFile};
 use vibemap_render::encode::{Format, read_tile, write_tile};
-use vibemap_render::pyramid::rebuild_ancestors;
+use vibemap_render::pyramid::{self, downscale_half, has_visible, rebuild_parent};
 use vibemap_render::{Image, RegionRenderer, RenderOptions, TILE_SIZE, tile_path};
 
 /// Partial renders touching more chunks than this are done as full region renders.
 pub const FULL_RERENDER_THRESHOLD: usize = 512;
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(500);
+/// Maximum regions per in-memory batch. Each region keeps a 256 KB quarter, so this bounds the
+/// pyramid's memory at about 1 GB.
+pub const IN_MEMORY_REGIONS: usize = 4096;
+/// Lod at which large passes split into batches (a lod-6 tile covers at most 64×64 regions).
+const BATCH_LOD: u32 = 6;
 
 /// Snapshot passed to the progress callback.
 #[derive(Debug, Clone, Copy)]
@@ -82,6 +87,8 @@ struct Outcome {
     cancelled: bool,
     /// New state for this region when it was rendered.
     stamps: Option<Box<Stamps>>,
+    /// 256×256 quarter of the rendered lod-0 tile, for the pyramid. None if the tile is empty.
+    quarter: Option<Image>,
 }
 
 pub struct Engine {
@@ -172,12 +179,29 @@ impl Engine {
         regions.sort_by_key(|(p, _)| (p.z, p.x));
         let total = regions.len() as u64;
 
+        // Large passes are split into batches of whole lod-`batch_lod` ancestors, so each batch's
+        // quarters fit in memory (at most IN_MEMORY_REGIONS). Each batch gets its full pyramid up
+        // to `batch_lod`; higher levels are rebuilt from disk once at the end.
+        let batched = regions.len() > IN_MEMORY_REGIONS && self.max_lod > 0;
+        let batch_lod = self.max_lod.min(BATCH_LOD);
+        let batches: Vec<Vec<(RegionPos, PathBuf)>> = if batched {
+            let mut groups: BTreeMap<(i32, i32), Vec<(RegionPos, PathBuf)>> = BTreeMap::new();
+            for (pos, path) in regions {
+                groups.entry((pos.x >> batch_lod, pos.z >> batch_lod)).or_default().push((pos, path));
+            }
+            groups.into_values().collect()
+        } else {
+            vec![regions]
+        };
+
         let done = AtomicU64::new(0);
         let chunks_done = AtomicU64::new(0);
         let finished = AtomicBool::new(false);
-        let state_ref: &RenderState = state;
+        let mut report = RenderReport { regions_total: total, ..RenderReport::default() };
+        let mut t_render = Duration::ZERO;
+        let mut t_pyramid = Duration::ZERO;
 
-        let outcomes: Vec<Outcome> = std::thread::scope(|scope| {
+        std::thread::scope(|scope| {
             scope.spawn(|| {
                 let mut last = Instant::now();
                 while !finished.load(Ordering::Acquire) {
@@ -198,41 +222,66 @@ impl Engine {
                     });
                 }
             });
-            let res = self.pool.install(|| {
-                regions
-                    .par_iter()
-                    .map(|(pos, path)| {
-                        let mut w = self.take_worker();
-                        let o = self.process_region(&mut w, state_ref, world, region_dir, *pos, path, opts.force, opts.cancel);
-                        self.put_worker(w);
-                        done.fetch_add(1, Ordering::Relaxed);
-                        chunks_done.fetch_add(o.chunks, Ordering::Relaxed);
-                        o
-                    })
-                    .collect()
-            });
+
+            for batch in &batches {
+                let t = Instant::now();
+                let state_ref: &RenderState = state;
+                let outcomes: Vec<Outcome> = self.pool.install(|| {
+                    batch
+                        .par_iter()
+                        .map(|(pos, path)| {
+                            let mut w = self.take_worker();
+                            let o = self.process_region(&mut w, state_ref, world, region_dir, *pos, path, opts.force, opts.cancel);
+                            self.put_worker(w);
+                            done.fetch_add(1, Ordering::Relaxed);
+                            chunks_done.fetch_add(o.chunks, Ordering::Relaxed);
+                            o
+                        })
+                        .collect()
+                });
+                t_render += t.elapsed();
+
+                let mut changed = Vec::new();
+                let mut quarters = HashMap::new();
+                for mut o in outcomes {
+                    report.cancelled |= o.cancelled;
+                    report.chunks_rendered += o.chunks;
+                    report.bytes_written += o.bytes;
+                    if let Some(stamps) = &o.stamps {
+                        state.mark(o.pos, stamps);
+                    }
+                    if o.rendered {
+                        report.regions_rendered += 1;
+                        report.changed.push(o.pos);
+                        changed.push(o.pos);
+                        if let Some(q) = o.quarter.take() {
+                            quarters.insert(o.pos, q);
+                        }
+                    }
+                }
+
+                let t = Instant::now();
+                let target = if batched { batch_lod } else { self.max_lod };
+                if let Err(e) = self.rebuild_levels(world, 0, &changed, quarters, target) {
+                    tracing::warn!(world, error = %e, "rebuilding pyramid failed; lower zoom levels may be stale");
+                }
+                t_pyramid += t.elapsed();
+            }
+
+            // Levels above the batch level, from disk. Only reached for batched passes.
+            if batched && self.max_lod > batch_lod {
+                let t = Instant::now();
+                let upper: BTreeSet<(i32, i32)> =
+                    report.changed.iter().map(|&(x, z)| (x >> batch_lod, z >> batch_lod)).collect();
+                let upper: Vec<(i32, i32)> = upper.into_iter().collect();
+                if let Err(e) = self.rebuild_levels(world, batch_lod, &upper, HashMap::new(), self.max_lod) {
+                    tracing::warn!(world, error = %e, "rebuilding pyramid failed; lower zoom levels may be stale");
+                }
+                t_pyramid += t.elapsed();
+            }
             finished.store(true, Ordering::Release);
-            res
         });
 
-        let mut report = RenderReport { regions_total: total, ..RenderReport::default() };
-        for o in outcomes {
-            report.cancelled |= o.cancelled;
-            report.chunks_rendered += o.chunks;
-            report.bytes_written += o.bytes;
-            if let Some(stamps) = &o.stamps {
-                state.mark(o.pos, stamps);
-            }
-            if o.rendered {
-                report.regions_rendered += 1;
-                report.changed.push(o.pos);
-            }
-        }
-
-        let t_render = start.elapsed();
-        let t = Instant::now();
-        self.rebuild_pyramid(world, &report.changed);
-        let t_pyramid = t.elapsed();
         let t = Instant::now();
         state.save().with_context(|| format!("saving render state {}", state.path().display()))?;
         tracing::info!(
@@ -260,7 +309,8 @@ impl Engine {
         cancel: &AtomicBool,
     ) -> Outcome {
         let key = (pos.x, pos.z);
-        let mut out = Outcome { pos: key, chunks: 0, bytes: 0, rendered: false, cancelled: false, stamps: None };
+        let mut out =
+            Outcome { pos: key, chunks: 0, bytes: 0, rendered: false, cancelled: false, stamps: None, quarter: None };
         if cancel.load(Ordering::Relaxed) {
             out.cancelled = true;
             return out;
@@ -306,6 +356,12 @@ impl Engine {
             return out;
         }
         out.bytes = fs::metadata(&tile).map(|m| m.len()).unwrap_or(0);
+        if self.max_lod > 0 {
+            let q = downscale_half(&w.tile);
+            if has_visible(&q) {
+                out.quarter = Some(q);
+            }
+        }
 
         let stamps = match &partial {
             None => full_stamps(&region),
@@ -340,24 +396,42 @@ impl Engine {
         }
     }
 
-    /// Rebuild lod 1..=max_lod ancestors of the changed lod-0 tiles. Groups are split by their
-    /// top-level ancestor (lod `max_lod`), so groups touch disjoint files and run in parallel.
-    fn rebuild_pyramid(&self, world: &str, changed: &[(i32, i32)]) {
-        if changed.is_empty() || self.max_lod == 0 {
-            return;
+    /// Build lods `start+1..=target` above the changed tiles at lod `start`, one level at a time.
+    /// Within a level, the changed parents are composed in parallel on the pool.
+    ///
+    /// `quarters` holds the in-memory 256×256 quarters of the changed tiles at `start` (the
+    /// tiles that are not in it are read from disk). Each level's quarters feed the next level,
+    /// so in-memory tiles are never decoded again.
+    fn rebuild_levels(
+        &self,
+        world: &str,
+        start: u32,
+        changed: &[(i32, i32)],
+        mut quarters: HashMap<(i32, i32), Image>,
+        target: u32,
+    ) -> Result<()> {
+        let mut current: BTreeSet<(i32, i32)> = changed.iter().copied().collect();
+        for lod in start + 1..=target {
+            if current.is_empty() {
+                break;
+            }
+            let parents: Vec<(i32, i32)> =
+                current.iter().map(|&(x, z)| pyramid::parent(x, z)).collect::<BTreeSet<_>>().into_iter().collect();
+            let keep = lod < target;
+            let children = &quarters;
+            let built: Vec<((i32, i32), Option<Image>)> = self.pool.install(|| {
+                parents
+                    .par_iter()
+                    .map(|&(px, pz)| {
+                        rebuild_parent(&self.out_dir, world, lod, (px, pz), children, self.format, keep)
+                            .map(|q| ((px, pz), q))
+                    })
+                    .collect::<vibemap_render::Result<Vec<_>>>()
+            })?;
+            quarters = built.into_iter().filter_map(|(p, q)| q.map(|q| (p, q))).collect();
+            current = parents.into_iter().collect();
         }
-        let shift = self.max_lod.min(30);
-        let mut groups: BTreeMap<(i32, i32), Vec<(i32, i32)>> = BTreeMap::new();
-        for &(x, z) in changed {
-            groups.entry((x >> shift, z >> shift)).or_default().push((x, z));
-        }
-        let groups: Vec<Vec<(i32, i32)>> = groups.into_values().collect();
-        let res = self.pool.install(|| {
-            groups.par_iter().try_for_each(|g| rebuild_ancestors(&self.out_dir, world, g, self.max_lod, self.format))
-        });
-        if let Err(e) = res {
-            tracing::warn!(world, error = %e, "rebuilding pyramid failed; lower zoom levels may be stale");
-        }
+        Ok(())
     }
 }
 
@@ -429,6 +503,7 @@ pub fn tiles_for_lods(changed: &[(i32, i32)], max_lod: u32) -> Vec<(u32, i32, i3
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vibemap_render::pyramid::{self, has_visible, rebuild_ancestors};
 
     #[test]
     fn bounds_grow_from_empty() {
@@ -449,6 +524,91 @@ mod tests {
     fn report_rate_handles_zero_elapsed() {
         let r = RenderReport { chunks_rendered: 10, ..RenderReport::default() };
         assert_eq!(r.chunks_per_sec(), 0.0);
+    }
+
+    /// Deterministic synthetic lod-0 tile: some transparent pixels, varied colours.
+    fn synthetic_tile(seed: i32) -> Image {
+        let mut img = Image::tile();
+        for (i, p) in img.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+            let v = (i as i64 * 7 + seed as i64 * 31) as u32;
+            let visible = (i as i32 + seed).rem_euclid(9) != 0;
+            *p = [v as u8, (v >> 8) as u8, seed as u8, if visible { 255 } else { 0 }];
+        }
+        img
+    }
+
+    /// The in-memory, level-parallel pyramid must produce exactly the tiles of the disk-based
+    /// reference (`rebuild_ancestors`), for full and partial sets of changed regions, including
+    /// negative coordinates, a fully transparent region and unchanged neighbours on disk.
+    #[test]
+    fn in_memory_pyramid_matches_disk_rebuild() {
+        let max_lod = 3;
+        let world = "w";
+        let regions: [(i32, i32); 9] = [(-5, -3), (-4, -3), (-3, -3), (-5, -2), (0, 0), (1, 0), (2, 3), (-1, -1), (3, -4)];
+        let empty_region = (0, -2);
+        let scenarios: [&[(i32, i32)]; 2] = [&[], &[(-3, -3), (2, 3), (0, -2)]];
+        for fmt in [Format::Png, Format::WebpLossless] {
+            for partial in scenarios {
+                let changed: Vec<(i32, i32)> = if partial.is_empty() {
+                    regions.iter().copied().chain(std::iter::once(empty_region)).collect()
+                } else {
+                    partial.to_vec()
+                };
+                let a = crate::testutil::TempDir::new("pyr-mem");
+                let b = crate::testutil::TempDir::new("pyr-disk");
+                for (i, &(x, z)) in regions.iter().chain(std::iter::once(&empty_region)).enumerate() {
+                    let img = if (x, z) == empty_region { Image::tile() } else { synthetic_tile(i as i32 + 1) };
+                    for dir in [a.path(), b.path()] {
+                        write_tile(&tile_path(dir, world, 0, x, z, fmt.ext()), &img, fmt).unwrap();
+                    }
+                }
+
+                // Quarters the render workers would have produced for the changed tiles.
+                let mut quarters = HashMap::new();
+                for &(x, z) in &changed {
+                    let img = read_tile(&tile_path(a.path(), world, 0, x, z, fmt.ext()), fmt).unwrap();
+                    if let Some(q) = img.as_ref().map(pyramid::downscale_half).filter(has_visible) {
+                        quarters.insert((x, z), q);
+                    }
+                }
+
+                let engine = Engine::new(
+                    load_palette(None).unwrap(),
+                    RenderOptions::default(),
+                    fmt,
+                    max_lod,
+                    a.path().to_path_buf(),
+                    2,
+                )
+                .unwrap();
+                engine.rebuild_levels(world, 0, &changed, quarters, max_lod).unwrap();
+                rebuild_ancestors(b.path(), world, &changed, max_lod, fmt).unwrap();
+
+                let mut compared = 0;
+                for lod in 0..=max_lod {
+                    for tx in -8..=4 {
+                        for tz in -6..=4 {
+                            let pa = read_tile(&tile_path(a.path(), world, lod, tx, tz, fmt.ext()), fmt).unwrap();
+                            let pb = read_tile(&tile_path(b.path(), world, lod, tx, tz, fmt.ext()), fmt).unwrap();
+                            match (pa, pb) {
+                                (None, None) => {}
+                                (Some(x), Some(y)) => {
+                                    assert_eq!((x.width, x.height), (y.width, y.height), "lod {lod} ({tx},{tz})");
+                                    assert!(x.rgba == y.rgba, "pixels differ at lod {lod} ({tx},{tz}) {fmt:?}");
+                                    compared += 1;
+                                }
+                                (pa, pb) => panic!(
+                                    "presence differs at lod {lod} ({tx},{tz}): mem={} disk={}",
+                                    pa.is_some(),
+                                    pb.is_some()
+                                ),
+                            }
+                        }
+                    }
+                }
+                assert!(compared > 0, "no tiles produced for {fmt:?}");
+            }
+        }
     }
 
     #[test]
