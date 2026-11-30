@@ -1,0 +1,56 @@
+# VibeMAP configuration (vibecoded). Changes to web, worlds and render settings take effect
+# after the daemon restarts; /vibemap reload re-reads this file and resyncs markers and widgets.
+
+web:
+  # Address the built-in web server binds to.
+  bind: 0.0.0.0
+  # TCP port of the map UI.
+  port: 8100
+  # server: serve the UI and live data from the daemon.
+  # static: write settings.json, markers, widgets and players into web.out-dir for nginx or a CDN.
+  # both: do both.
+  mode: server
+  # Output directory for tiles and static files. Relative paths are inside plugins/VibeMAP/.
+  out-dir: web
+
+# Worlds to render and show. "*" means every loaded world, or list names explicitly, for example:
+# worlds:
+#   - world
+#   - world_nether
+worlds: "*"
+
+render:
+  # Render threads. 0 = automatic.
+  threads: 0
+  # Deepest zoom-out level. Level k covers 2^k regions per side.
+  max-lod: 6
+  # Tile format: webp (lossless, small) or png.
+  format: webp
+
+palette:
+  # Download the client jar and derive colours from its textures (opt-in, not implemented yet).
+  # The server palette is always exported first.
+  download-client-jar: false
+
+players:
+  # Hide players who have the invisibility effect from the live map.
+  hide-invisible: true
+  # Hide players in spectator mode.
+  hide-spectators: false
+  # Players with the vibemap.hidden permission are never shown.
+
+widgets:
+  # Built-in clock widget per enabled world, anchored to the top-right corner.
+  clock: true
+  # Built-in weather widget per enabled world, anchored to the top-right corner.
+  weather: true
+
+ui:
+  # Title shown in the map header.
+  title: VibeMAP
+  # World shown first when the map opens. Empty = the first enabled world.
+  default-world: ""
+
+daemon:
+  # Development only: run this daemon binary instead of the bundled one. Empty = bundled.
+  binary-override: ""

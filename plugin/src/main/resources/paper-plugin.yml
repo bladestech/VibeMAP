@@ -1,0 +1,14 @@
+name: VibeMAP
+version: '${version}'
+main: dev.vibemap.VibeMapPlugin
+api-version: "26.1"
+description: 'Live web map for Paper/Purpur. Vibecoded: designed and reviewed by Claude Opus, implemented largely by Claude Haiku subagents.'
+author: VibeMAP contributors
+prefix: VibeMAP
+permissions:
+  vibemap.admin:
+    description: Use /vibemap render, pause, resume and reload.
+    default: op
+  vibemap.hidden:
+    description: Hide this player from the VibeMAP live player list.
+    default: false
