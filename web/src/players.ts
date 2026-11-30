@@ -116,11 +116,13 @@ export class PlayerMarkers {
       if (Math.abs(s.x - px) > 0.002 || Math.abs(s.z - pz) > 0.002) this.moved = true;
       const pr = cam.project(s.x, s.z);
       const sx = pr.x, sy = pr.y;
-      const off = pr.depth < 0 || sx < -60 || sx > cam.width + 60 || sy < -60 || sy > cam.height + 60;
+      const vis = cam.visibility(s.x, s.z);
+      const off = pr.depth < 0 || vis <= 0.02 || sx < -60 || sx > cam.width + 60 || sy < -60 || sy > cam.height + 60;
       s.el.style.visibility = off ? 'hidden' : '';
       if (off) continue;
       s.el.style.transform = `translate3d(${sx.toFixed(2)}px, ${sy.toFixed(2)}px, 0)`;
-      s.el.style.opacity = cam.occluded(s.x, s.z) ? '0.28' : '';
+      const op = (cam.occluded(s.x, s.z) ? 0.28 : 1) * vis;
+      s.el.style.opacity = op >= 0.999 ? '' : op.toFixed(2);
       // MC yaw: 0 = south (+z, screen down), 90 = west (screen left); CSS rotate is clockwise.
       s.rot.style.transform = `rotate(${s.yaw.toFixed(2)}deg)`;
       if (!s.labelW) s.labelW = s.label.offsetWidth || 50;

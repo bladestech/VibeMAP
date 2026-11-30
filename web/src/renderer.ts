@@ -106,6 +106,7 @@ uniform float uSkirt;
 out vec2 vUv;
 out vec3 vWorld;
 out float vNoData;
+out float vSkirt;
 ${HGT_FN}
 void main() {
   vec2 uv = aGrid.xy;
@@ -116,6 +117,7 @@ void main() {
   vUv = uv;
   vWorld = w;
   vNoData = (uHasH > 0.5 && v < 0.5) ? 1.0 : 0.0;
+  vSkirt = aGrid.z;
   gl_Position = uVP * vec4(w, 1.0);
 }`;
 
@@ -135,6 +137,7 @@ uniform vec3 uEye;
 in vec2 vUv;
 in vec3 vWorld;
 in float vNoData;
+in float vSkirt;
 out vec4 outColor;
 ${HGT_FN}
 void main() {
@@ -144,6 +147,8 @@ void main() {
   vec3 n = uHasH > 0.5 ? heightNormal(vUv, uExag, uBlockSpan) : vec3(0.0, 1.0, 0.0);
   float diff = max(dot(n, uSunDir), 0.0);
   vec3 lit = base.rgb * (uAmbient + diff * uLight);
+  // Skirts reuse the edge texel; darken so the short drop reads as shadow, not a cliff.
+  lit *= mix(1.0, 0.45, vSkirt);
   float dist = length(vWorld - uEye);
   float fog = smoothstep(uFogRange.x, uFogRange.y, dist);
   vec3 col = mix(lit, uFog * base.a, fog);
@@ -718,7 +723,8 @@ export class TileRenderer {
     gl.enable(gl.BLEND);
 
     const ideal = clamp(Math.max(0, Math.round(-cam.zoom)), 0, this.maxLod);
-    const gb = cam.groundBounds(48);
+    cam.viewDistance = fogFar;
+    const gb = cam.groundBounds(48, fogFar * 1.02);
     const vp = cam.viewProj();
     const mesh = this.progMesh!;
     gl.useProgram(mesh.p);
@@ -730,51 +736,79 @@ export class TileRenderer {
     gl.uniform2f(mesh.u.uFogRange, fogNear, fogFar);
     gl.uniform3f(mesh.u.uEye, eye[0], eye[1], eye[2]);
     gl.uniform1f(mesh.u.uExag, cam.exaggeration);
-    gl.uniform1f(mesh.u.uSkirt, 150 * cam.exaggeration);
+    gl.uniform1f(mesh.u.uSkirt, 32 * cam.exaggeration);
     gl.uniform1f(mesh.u.uHSize, this.tileSize);
     if (hf) gl.uniform1f(mesh.u.uMinY, hf.minY(world));
 
-    this.drawn.clear();
-    for (let L = Math.min(this.maxLod, ideal + 3); L >= ideal; L--) {
+    // Screen-space-error lod: a tile should span ~512 px, so the wanted lod grows
+    // with log2(distance / focal). Near tiles get lod 0/1, the horizon max_lod.
+    const lodFor = (dist: number): number =>
+      clamp(Math.round(Math.log2(Math.max(dist, 1) / focal)), 0, this.maxLod);
+    const Lmax = Math.min(this.maxLod, ideal + 4);
+    interface Sel { tx: number; tz: number; D: number; want: number }
+    const byLod: Sel[][] = [];
+    const all: { L: number; tx: number; tz: number; D: number }[] = [];
+    for (let L = Lmax; L >= 0; L--) {
       const size = this.tileSize * (1 << L);
+      const list: Sel[] = [];
+      byLod[L] = list;
       const tx0 = Math.floor(gb.minX / size), tx1 = Math.floor(gb.maxX / size);
       const tz0 = Math.floor(gb.minZ / size), tz1 = Math.floor(gb.maxZ / size);
       for (let tz = tz0; tz <= tz1; tz++) {
         for (let tx = tx0; tx <= tx1; tx++) {
           const cxw = (tx + 0.5) * size, czw = (tz + 0.5) * size;
           const D = Math.hypot(cxw - eye[0], czw - eye[2]);
-          if (D > size * 2.5 || D > fogFar * 1.2) continue;
-          const e = this.request(world, L, tx, tz, now);
-          if (!e || e.state !== 'ready' || !e.tex) continue;
-          if (L > ideal && this.childrenReady(world, L, tx, tz, now)) continue;
-          const a = this.alpha(e, now, FADE_MS);
-          const hInfo = hf ? this.heightFor(world, L, tx, tz, now) : null;
-          const px = size * focal / Math.max(D, size * 0.25);
-          const n = this.pickGrid(px / 6 * this.q);
-          const grid = this.grid(n);
-          gl.uniform4f(mesh.u.uTile, tx * size, tz * size, size, size);
-          gl.uniform1f(mesh.u.uBlockSpan, Math.pow(2, L));
-          gl.uniform1f(mesh.u.uFlat, cam.groundY(cxw, czw));
-          this.bindHeight(mesh, hInfo);
-          gl.bindVertexArray(grid.vao);
-          gl.activeTexture(gl.TEXTURE0);
-          if (e.prevTex) {
-            const pa = this.reduced ? 1 : clamp((now - e.prevBorn) / REFRESH_FADE_MS, 0, 1);
-            gl.disable(gl.POLYGON_OFFSET_FILL);
-            gl.bindTexture(gl.TEXTURE_2D, e.prevTex);
-            gl.uniform1f(mesh.u.uAlpha, 1);
-            gl.drawElements(gl.TRIANGLES, grid.count, gl.UNSIGNED_INT, 0);
-            if (pa >= 1) { gl.deleteTexture(e.prevTex); e.prevTex = null; }
-            gl.enable(gl.POLYGON_OFFSET_FILL);
-            gl.polygonOffset(-1, -1);
-          }
-          gl.bindTexture(gl.TEXTURE_2D, e.tex);
-          gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-          gl.uniform1f(mesh.u.uAlpha, a);
-          gl.drawElements(gl.TRIANGLES, grid.count, gl.UNSIGNED_INT, 0);
-          gl.disable(gl.POLYGON_OFFSET_FILL);
-          this.drawn.add(e.key);
+          if (D - size * 0.75 > fogFar) continue;
+          const want = lodFor(D);
+          if (L < want) continue; // finer than this distance warrants
+          list.push({ tx, tz, D, want });
+          all.push({ L, tx, tz, D });
         }
+      }
+    }
+    // Request near-first so the centre resolves before the horizon.
+    all.sort((a, b) => a.D - b.D);
+    for (const t of all) {
+      this.request(world, t.L, t.tx, t.tz, now);
+      hf?.request(world, t.L, t.tx, t.tz, now);
+    }
+
+    this.drawn.clear();
+    for (let L = Lmax; L >= 0; L--) {
+      const size = this.tileSize * (1 << L);
+      for (const t of byLod[L]) {
+        const e = this.cache.get(this.key(world, L, t.tx, t.tz));
+        if (!e || e.state !== 'ready' || !e.tex) continue;
+        // Coarser-than-wanted tiles are placeholders: stand down only when all
+        // four children are faded in AND will actually be drawn at their distance.
+        if (L > t.want && this.childrenCover(world, L, t.tx, t.tz, now, eye, lodFor)) continue;
+        const a = this.alpha(e, now, FADE_MS);
+        const hInfo = hf ? this.heightFor(world, L, t.tx, t.tz, now) : null;
+        const px = size * focal / Math.max(t.D, size * 0.25);
+        const n = this.pickGrid(px / 6 * this.q);
+        const grid = this.grid(n);
+        gl.uniform4f(mesh.u.uTile, t.tx * size, t.tz * size, size, size);
+        gl.uniform1f(mesh.u.uBlockSpan, Math.pow(2, L));
+        gl.uniform1f(mesh.u.uFlat, cam.groundY((t.tx + 0.5) * size, (t.tz + 0.5) * size));
+        this.bindHeight(mesh, hInfo);
+        gl.bindVertexArray(grid.vao);
+        gl.activeTexture(gl.TEXTURE0);
+        if (e.prevTex) {
+          const pa = this.reduced ? 1 : clamp((now - e.prevBorn) / REFRESH_FADE_MS, 0, 1);
+          gl.disable(gl.POLYGON_OFFSET_FILL);
+          gl.bindTexture(gl.TEXTURE_2D, e.prevTex);
+          gl.uniform1f(mesh.u.uAlpha, 1);
+          gl.drawElements(gl.TRIANGLES, grid.count, gl.UNSIGNED_INT, 0);
+          if (pa >= 1) { gl.deleteTexture(e.prevTex); e.prevTex = null; }
+          gl.enable(gl.POLYGON_OFFSET_FILL);
+          gl.polygonOffset(-1, -1);
+        }
+        gl.bindTexture(gl.TEXTURE_2D, e.tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+        gl.uniform1f(mesh.u.uAlpha, a);
+        gl.drawElements(gl.TRIANGLES, grid.count, gl.UNSIGNED_INT, 0);
+        gl.disable(gl.POLYGON_OFFSET_FILL);
+        this.drawn.add(e.key);
       }
     }
     gl.depthMask(false);
@@ -801,12 +835,20 @@ export class TileRenderer {
     return GRIDS[GRIDS.length - 1];
   }
 
-  /** Coarse tile stands down once all four finer children are fully faded in. */
-  private childrenReady(world: string, lod: number, tx: number, tz: number, now: number): boolean {
+  /** Coarse placeholder stands down once all four finer children are fully faded
+   *  in and each child's distance actually warrants drawing it at lod-1. */
+  private childrenCover(
+    world: string, lod: number, tx: number, tz: number, now: number,
+    eye: [number, number, number], lodFor: (dist: number) => number
+  ): boolean {
+    const size = this.tileSize * (1 << (lod - 1));
     for (let dz = 0; dz < 2; dz++) {
       for (let dx = 0; dx < 2; dx++) {
-        const c = this.cache.get(this.key(world, lod - 1, tx * 2 + dx, tz * 2 + dz));
+        const cx = tx * 2 + dx, cz = tz * 2 + dz;
+        const c = this.cache.get(this.key(world, lod - 1, cx, cz));
         if (!c || c.state !== 'ready' || this.alpha(c, now, FADE_MS) < 1) return false;
+        const D = Math.hypot((cx + 0.5) * size - eye[0], (cz + 0.5) * size - eye[2]);
+        if (lodFor(D) > lod - 1) return false;
       }
     }
     return true;

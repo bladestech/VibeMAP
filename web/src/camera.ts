@@ -43,9 +43,13 @@ export class Camera {
   /** Raw terrain height (blocks) at a world column; null = flat. */
   heightFn: ((x: number, z: number) => number) | null = null;
   orbiting = false;
+  /** 3D view distance (fog end) in blocks; set by the renderer each frame. */
+  viewDistance = 0;
 
   private zv = 0;                 // zoom spring velocity
   private vx = 0; private vz = 0; // pan momentum (screen px/s)
+  private wvx = 0; private wvz = 0; // 3D pan momentum (blocks/s)
+  private grab: { x: number; z: number } | null = null;
   private anchor: { sx: number; sy: number; wx: number; wz: number; wy: number } | null = null;
   private fly: { x: number; z: number; vx: number; vz: number } | null = null;
   private pv = 0;                 // pitch spring velocity
@@ -57,6 +61,7 @@ export class Camera {
   private rigDirty = true;
   private rigCache: Rig | null = null;
   private gbCache: Bounds | null = null;
+  private gbLim = 0;
 
   get scale(): number { return Math.pow(2, this.zoom); }
 
@@ -180,32 +185,50 @@ export class Camera {
     return plane(clamp(tp, 0, tMax));
   }
 
-  /** Approximate ground footprint of the viewport (for culling), with a block margin. */
-  groundBounds(margin = 0): Bounds {
+  /** Approximate ground footprint of the viewport (for culling), with a block margin.
+   *  In 3D the frustum perimeter rays are intersected with a low ground plane and
+   *  clipped at maxDist (the fog end), so the far half of a tilted view is covered. */
+  groundBounds(margin = 0, maxDist = 0): Bounds {
     if (!this.mode3d) {
       const s = this.scale;
       const hw = this.width / 2 / s + margin, hh = this.height / 2 / s + margin;
       return { minX: this.cx - hw, maxX: this.cx + hw, minZ: this.cz - hh, maxZ: this.cz + hh };
     }
-    if (this.gbCache) {
-      const c = this.gbCache;
-      return { minX: c.minX - margin, maxX: c.maxX + margin, minZ: c.minZ - margin, maxZ: c.maxZ + margin };
+    const r = this.rig();
+    const lim = maxDist > 0 ? maxDist : r.d * 6;
+    if (!this.gbCache || this.gbLim !== lim) {
+      const yLo = this.ty - 320 * this.exaggeration;
+      let minX = Math.min(r.ex, this.cx), maxX = Math.max(r.ex, this.cx);
+      let minZ = Math.min(r.ez, this.cz), maxZ = Math.max(r.ez, this.cz);
+      const eat = (sx: number, sy: number): void => {
+        const px = (sx - this.width / 2) / r.focal, py = (this.height / 2 - sy) / r.focal;
+        const dx = r.fx + r.rx * px + r.ux * py;
+        const dy = r.fy + r.ry * px + r.uy * py;
+        const dz = r.fz + r.rz * px + r.uz * py;
+        const hl = Math.max(1e-6, Math.hypot(dx, dz));
+        const t = dy < -0.02 ? clamp((yLo - r.ey) / dy, 0, lim / hl) : lim / hl;
+        const x = r.ex + dx * t, z = r.ez + dz * t;
+        if (x < minX) minX = x; if (x > maxX) maxX = x;
+        if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
+      };
+      const w = this.width, h = this.height;
+      eat(0, 0); eat(w / 2, 0); eat(w, 0);
+      eat(0, h / 2); eat(w, h / 2);
+      eat(0, h); eat(w / 2, h); eat(w, h);
+      this.gbCache = { minX, maxX, minZ, maxZ };
+      this.gbLim = lim;
     }
-    const pts = [
-      this.raycast(0, 0), this.raycast(this.width, 0),
-      this.raycast(0, this.height), this.raycast(this.width, this.height),
-      { x: this.cx, z: this.cz }
-    ];
-    let minX = Infinity, maxX = -Infinity, minZ = Infinity, maxZ = -Infinity;
-    const reach = (this.width / this.scale) * 2.5;
-    for (const p of pts) {
-      const x = clamp(p.x, this.cx - reach, this.cx + reach);
-      const z = clamp(p.z, this.cz - reach, this.cz + reach);
-      if (x < minX) minX = x; if (x > maxX) maxX = x;
-      if (z < minZ) minZ = z; if (z > maxZ) maxZ = z;
-    }
-    this.gbCache = { minX, maxX, minZ, maxZ };
-    return { minX: minX - margin, maxX: maxX + margin, minZ: minZ - margin, maxZ: maxZ + margin };
+    const c = this.gbCache;
+    return { minX: c.minX - margin, maxX: c.maxX + margin, minZ: c.minZ - margin, maxZ: c.maxZ + margin };
+  }
+
+  /** 1 near the eye, fading to 0 at the 3D view distance (fog end). */
+  visibility(x: number, z: number): number {
+    if (!this.mode3d) return 1;
+    const r = this.rig();
+    const far = this.viewDistance > 0 ? this.viewDistance : r.d * 5.2;
+    const dist = Math.hypot(x - r.ex, z - r.ez);
+    return clamp((far - dist) / (far * 0.22), 0, 1);
   }
 
   /** Is the terrain between the eye and this world point? (3D label occlusion.) */
@@ -265,15 +288,21 @@ export class Camera {
     this.mark();
   }
 
-  /** Iteratively re-centre so (wx,wz,wy) projects onto (sx,sy). */
+  /** Iteratively re-centre so (wx,wz,wy) projects onto (sx,sy). The px→world scale
+   *  uses the anchor's actual depth, not the orbit target's, so far points converge. */
   private correctTo(wx: number, wz: number, wy: number, sx: number, sy: number, iters: number): void {
+    const syw = Math.sin(this.yaw), cyw = Math.cos(this.yaw);
+    const cp = Math.max(0.2, Math.cos(this.pitch));
     for (let i = 0; i < iters; i++) {
       this.rigDirty = true;
       const p = this.project(wx, wz, wy);
       if (p.depth < 0.001) break;
       const ex = p.x - sx, ey = p.y - sy;
       if (Math.abs(ex) < 0.4 && Math.abs(ey) < 0.4) break;
-      this.groundShift(-ex, -ey);
+      const k = p.depth / this.rig().focal;
+      const gy = ey * k / cp;
+      this.cx += ex * k * cyw + gy * syw;
+      this.cz += -ex * k * syw + gy * cyw;
     }
   }
 
@@ -283,6 +312,34 @@ export class Camera {
     if (this.follow) this.follow = null;
     this.catchOrbit();
     this.mark();
+  }
+
+  /** Grab the ground point under the cursor (3D drag start). */
+  beginDrag(sx: number, sy: number): void {
+    this.grab = this.mode3d ? this.raycast(sx, sy) : null;
+  }
+
+  /** Keep the grabbed ground point under the cursor; returns the world shift applied. */
+  dragTo(sx: number, sy: number): { dx: number; dz: number } | null {
+    if (!this.mode3d || !this.grab) return null;
+    const hit = this.raycast(sx, sy);
+    const dx = this.grab.x - hit.x, dz = this.grab.z - hit.z;
+    this.cx += dx; this.cz += dz;
+    this.fly = null;
+    if (this.follow) this.follow = null;
+    this.catchOrbit();
+    this.mark();
+    return { dx, dz };
+  }
+
+  endDrag(): void { this.grab = null; }
+
+  /** 3D fling in blocks/s, magnitude-capped so inertia never crosses the map. */
+  flingWorld(vx: number, vz: number): void {
+    if (this.reduced) return;
+    const m = Math.hypot(vx, vz), cap = 2400;
+    const k = m > cap ? cap / m : 1;
+    this.wvx = vx * k; this.wvz = vz * k;
   }
 
   fling(vxPx: number, vyPx: number): void {
@@ -300,7 +357,7 @@ export class Camera {
     this.vz = clamp(this.vz + vyPx, -3000, 3000);
   }
 
-  stopMotion(): void { this.vx = 0; this.vz = 0; this.fly = null; }
+  stopMotion(): void { this.vx = 0; this.vz = 0; this.wvx = 0; this.wvz = 0; this.fly = null; this.grab = null; }
 
   flyTo(x: number, z: number, zoom?: number): void {
     this.follow = null;
@@ -444,6 +501,14 @@ export class Camera {
       this.anchor = null;
     } else { this.vx = 0; this.vz = 0; }
 
+    // 3D drag fling: world-space velocity, same friction.
+    if (this.mode3d && (Math.abs(this.wvx) > 2 || Math.abs(this.wvz) > 2)) {
+      this.cx += this.wvx * dt; this.cz += this.wvz * dt;
+      const f = Math.exp(-3.4 * dt);
+      this.wvx *= f; this.wvz *= f;
+      this.anchor = null;
+    } else { this.wvx = 0; this.wvz = 0; }
+
     // Fly-to: critically damped spring on centre.
     if (this.fly) {
       const k = 70, dampC = 2 * Math.sqrt(70);
@@ -525,6 +590,7 @@ export class Camera {
   settled(): boolean {
     return !this.anchor && !this.fly && Math.abs(this.zv) < 0.001 &&
       Math.abs(this.vx) < 2 && Math.abs(this.vz) < 2 &&
+      Math.abs(this.wvx) < 2 && Math.abs(this.wvz) < 2 &&
       !this.orbiting && Math.abs(this.yawVel) < 0.002 && this.yawTarget === null &&
       Math.abs(this.targetPitch - this.pitch) < 0.001;
   }

@@ -87,7 +87,8 @@ export class HeightField {
     while (l >= 0) {
       const t = this.peek(world, l, x, z);
       if (t && t.state === 'ready') return { tile: t, u, v, s };
-      u += (x & 1) * s; v += (z & 1) * s; s *= 0.5;
+      // Ascend one level: the child region shrinks into this tile's quadrant.
+      u = (x & 1) * 0.5 + u * 0.5; v = (z & 1) * 0.5 + v * 0.5; s *= 0.5;
       l--; x >>= 1; z >>= 1;
     }
     return null;

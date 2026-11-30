@@ -141,7 +141,7 @@ export class MarkerOverlay {
     ctx.clearRect(0, 0, this.width, this.height);
     this.occupancy.clear();
     const s = cam.scale;
-    const gb = cam.groundBounds(80 / s);
+    const gb = cam.groundBounds(80 / s, cam.mode3d && cam.viewDistance > 0 ? cam.viewDistance * 1.05 : 0);
     const minX = gb.minX, maxX = gb.maxX, minZ = gb.minZ, maxZ = gb.maxZ;
     const zoom = cam.zoom;
 
@@ -176,6 +176,8 @@ export class MarkerOverlay {
       if (pr.depth < 0 || sx < -80 || sx > this.width + 80 || sy < -40 || sy > this.height + 40) continue;
       if (m.type !== 'point' && s > 3) continue; // shape labels only when zoomed out
       if (cam.occluded(p.x, p.z)) continue;
+      const vis = cam.visibility(p.x, p.z);
+      if (vis < 0.05) continue;
       const text = m.label!;
       let tw = this.labelWidths.get(text);
       if (tw === undefined) { tw = ctx.measureText(text).width; this.labelWidths.set(text, tw); }
@@ -184,19 +186,23 @@ export class MarkerOverlay {
       if (r.x < 2 || r.y < 2 || r.x + r.w > this.width - 2 || r.y + r.h > this.height - 2) continue;
       if (this.collides(r)) continue;
       this.insert(r);
+      ctx.globalAlpha = vis;
       ctx.lineWidth = 3.5;
       ctx.strokeStyle = this.palette.labelHalo;
       ctx.lineJoin = 'round';
       ctx.strokeText(text, sx, sy + offY);
       ctx.fillStyle = m.id === this.hoverId ? this.palette.spawn : this.palette.labelFill;
       ctx.fillText(text, sx, sy + offY);
+      ctx.globalAlpha = 1;
     }
 
     // Spawn crosshair.
     if (this.spawn) {
       const pr = cam.project(this.spawn.x, this.spawn.z);
       const sx = pr.x, sy = pr.y;
-      if (pr.depth > 0 && sx > -20 && sx < this.width + 20 && sy > -20 && sy < this.height + 20) {
+      const vis = cam.visibility(this.spawn.x, this.spawn.z);
+      if (pr.depth > 0 && vis >= 0.05 && sx > -20 && sx < this.width + 20 && sy > -20 && sy < this.height + 20) {
+        ctx.globalAlpha = vis;
         ctx.strokeStyle = this.palette.spawn;
         ctx.lineWidth = 1.5;
         ctx.beginPath();
@@ -205,6 +211,7 @@ export class MarkerOverlay {
         ctx.closePath(); ctx.stroke();
         ctx.beginPath(); ctx.arc(sx, sy, 1.6, 0, Math.PI * 2);
         ctx.fillStyle = this.palette.spawn; ctx.fill();
+        ctx.globalAlpha = 1;
       }
     }
 
@@ -236,6 +243,8 @@ export class MarkerOverlay {
   private drawShape(m: Marker, c: CachedStyle, cam: Camera): void {
     const ctx = this.ctx;
     const s = cam.scale;
+    const vis = cam.visibility(c.centroid.x, c.centroid.z);
+    if (vis <= 0.02) return;
     const hovered = m.id === this.hoverId;
     // In 3D, long edges are subdivided so they hug the terrain silhouette.
     const line = (a: Pos, b: Pos, move: boolean) => {
@@ -292,6 +301,7 @@ export class MarkerOverlay {
     } else return;
 
     if (hovered) { ctx.shadowColor = c.stroke ? rgba(c.stroke, 0.9) : 'rgba(255,255,255,0.6)'; ctx.shadowBlur = 14; }
+    ctx.globalAlpha = vis;
     if (c.fill && m.type !== 'polyline') {
       ctx.fillStyle = rgba(c.fill, c.fillOpacity * (hovered ? 1.5 : 1));
       ctx.fill('evenodd');
@@ -302,6 +312,7 @@ export class MarkerOverlay {
       ctx.lineJoin = 'round'; ctx.lineCap = 'round';
       ctx.stroke();
     }
+    ctx.globalAlpha = 1;
     ctx.shadowBlur = 0;
   }
 
@@ -310,8 +321,10 @@ export class MarkerOverlay {
     const ctx = this.ctx;
     const pr = cam.project(m.pos.x, m.pos.z);
     if (pr.depth < 0) return;
+    const vis = cam.visibility(m.pos.x, m.pos.z);
+    if (vis <= 0.02) return;
     const sx = pr.x, sy = pr.y;
-    const dim = cam.occluded(m.pos.x, m.pos.z) ? 0.3 : 1;
+    const dim = (cam.occluded(m.pos.x, m.pos.z) ? 0.3 : 1) * vis;
     const hovered = m.id === this.hoverId;
     const fill = c.fill ?? parseColor('#6fd44f')!;
     const small = !m.label && (m.icon === 'target' || c.z <= 2);

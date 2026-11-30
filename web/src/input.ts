@@ -33,6 +33,7 @@ export class Input {
   private downAt = 0;
   private lastX = 0; private lastY = 0; private lastT = 0;
   private velX = 0; private velY = 0;
+  private wVelX = 0; private wVelY = 0; // 3D drag velocity (blocks/s)
   private pinchDist = 0;
   private pinchMidX = 0; private pinchMidY = 0;
   private pinchAngle = 0;
@@ -123,7 +124,9 @@ export class Input {
       this.downAt = performance.now();
       this.lastX = p.x; this.lastY = p.y; this.lastT = performance.now();
       this.velX = 0; this.velY = 0;
+      this.wVelX = 0; this.wVelY = 0;
       this.cam.stopMotion();
+      this.cam.beginDrag(p.x, p.y);
       this.el.classList.add('grabbing');
     } else if (this.pointers.size === 2) {
       if (this.intercepting) { this.gesture?.cancel(); this.intercepting = false; }
@@ -183,11 +186,20 @@ export class Input {
     const now = performance.now();
     const dx = p.x - this.lastX, dy = p.y - this.lastY;
     const dt = Math.max(1, now - this.lastT) / 1000;
-    this.cam.panBy(dx, dy);
+    if (this.cam.mode3d) {
+      // Keep the grabbed ground point under the cursor; velocity is world-space.
+      const shift = this.cam.dragTo(p.x, p.y);
+      if (shift) {
+        this.wVelX = this.wVelX * 0.72 + (shift.dx / dt) * 0.28;
+        this.wVelY = this.wVelY * 0.72 + (shift.dz / dt) * 0.28;
+      }
+    } else {
+      this.cam.panBy(dx, dy);
+      const instX = dx / dt, instY = dy / dt;
+      this.velX = this.velX * 0.72 + instX * 0.28;
+      this.velY = this.velY * 0.72 + instY * 0.28;
+    }
     this.moved += Math.abs(dx) + Math.abs(dy);
-    const instX = dx / dt, instY = dy / dt;
-    this.velX = this.velX * 0.72 + instX * 0.28;
-    this.velY = this.velY * 0.72 + instY * 0.28;
     this.lastX = p.x; this.lastY = p.y; this.lastT = now;
   };
 
@@ -218,6 +230,8 @@ export class Input {
       this.dragging = true;
       this.lastX = rest.x; this.lastY = rest.y; this.lastT = performance.now();
       this.velX = 0; this.velY = 0;
+      this.wVelX = 0; this.wVelY = 0;
+      this.cam.beginDrag(rest.x, rest.y);
       this.pinchDist = 0;
       return;
     }
@@ -233,8 +247,12 @@ export class Input {
       this.cb.click(p.x, p.y);
     } else {
       const stale = performance.now() - this.lastT > 90;
-      if (!stale) this.cam.fling(this.velX, this.velY);
+      if (!stale) {
+        if (this.cam.mode3d) this.cam.flingWorld(this.wVelX, this.wVelY);
+        else this.cam.fling(this.velX, this.velY);
+      }
     }
+    this.cam.endDrag();
   };
 
   private onLeave = (): void => { this.cb.hoverEnd(); };
