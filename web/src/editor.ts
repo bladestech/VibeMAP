@@ -220,6 +220,15 @@ export class EditorController {
     return true;
   }
 
+  /** Point and corner tools place on a click; dragging pans the map instead. */
+  wantsTap(): boolean {
+    return this.active && (this.tool === 'point' || this.tool === 'polygon' || this.tool === 'polyline' || this.tool === 'hole');
+  }
+
+  tap(sx: number, sy: number, e: PointerEvent): boolean {
+    return this.down(sx, sy, e);
+  }
+
   move(sx: number, sy: number, e: PointerEvent): void {
     if (!this.active) return;
     const cam = this.host.cam;
@@ -364,8 +373,9 @@ export class EditorController {
       }
     }
     const hit = this.host.overlay.hitTest(sx, sy, cam);
-    if (hit && this.isEditable(hit)) {
-      this.select(hit.id);
+    // Only an already-selected shape moves when dragged; otherwise the drag pans the map
+    // (big areas would make panning impossible) and a click selects via clickSelect().
+    if (hit && this.isEditable(hit) && hit.id === this.selectedId) {
       this.drag = { kind: 'move', id: hit.id, start: clone(hit), origin: { x: w.x, z: w.z }, cursor: { x: w.x, z: w.z }, moved: false };
       this.preview = clone(hit);
       this.host.refresh();

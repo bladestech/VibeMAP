@@ -655,7 +655,10 @@ const gesture: GestureInterceptor = {
   move: (sx, sy, e) => { if (editor.active) editor.move(sx, sy, e); else measure.move(sx, sy, e); },
   up: (sx, sy, e) => { if (editor.active) editor.up(sx, sy, e); else measure.up(); },
   dbl: (sx, sy) => editor.active ? editor.dbl(sx, sy) : measure.dbl(sx, sy),
-  cancel: () => { if (editor.active) editor.cancel(); else measure.cancel(); }
+  cancel: () => { if (editor.active) editor.cancel(); else measure.cancel(); },
+  // Click tools (editor points/corners, ruler points): drag pans, click places.
+  wantsTap: () => editor.active ? editor.wantsTap() : measure.enabled,
+  tap: (sx, sy, e) => editor.active ? editor.tap(sx, sy, e) : measure.down(sx, sy, e)
 };
 
 const input = new Input(map, cam, {
@@ -691,6 +694,8 @@ const input = new Input(map, cam, {
   contextMenu(sx, sy) { showContextMenu(sx, sy); }
 });
 input.setGesture(gesture);
+// Dev-server only (stripped from production builds): lets tests read camera/editor state.
+if (import.meta.env.DEV) (window as unknown as { vm: unknown }).vm = { cam, editor, measure };
 
 navbar.querySelector('.nav-layers')!.addEventListener('click', () => togglePanel('layers'));
 navbar.querySelector('.nav-players')!.addEventListener('click', () => togglePanel('players'));

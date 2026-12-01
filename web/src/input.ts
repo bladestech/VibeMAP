@@ -20,6 +20,11 @@ export interface GestureInterceptor {
   up(sx: number, sy: number, e: PointerEvent): void;
   /** Return true to consume the double-click (e.g. finish a polygon). */
   dbl(sx: number, sy: number): boolean;
+  /** True when the current tool acts on a click (place a point or corner): presses then pan
+   *  the map as usual, and a press released without moving is passed to `tap`. */
+  wantsTap?(): boolean;
+  /** A click (no drag) while `wantsTap()` was true. Return true if it was consumed. */
+  tap?(sx: number, sy: number, e: PointerEvent): boolean;
   cancel(): void;
 }
 
@@ -46,6 +51,8 @@ export class Input {
   private cb: InputCallbacks;
   private gesture: GestureInterceptor | null = null;
   private intercepting = false;
+  /** The current press may be an editor click (see GestureInterceptor.wantsTap). */
+  private tapCandidate = false;
   private spaceHeld = false;
 
   constructor(el: HTMLElement, cam: Camera, cb: InputCallbacks) {
@@ -115,8 +122,12 @@ export class Input {
     this.cb.interact();
     this.cam.catchOrbit();
     const wantPan = e.button === 1 || this.spaceHeld;
+    this.tapCandidate = false;
     if (this.gesture && this.gesture.active() && !wantPan && e.button === 0 && this.pointers.size === 0) {
-      if (this.gesture.down(p.x, p.y, e)) {
+      if (this.gesture.wantsTap?.()) {
+        // Click tools: pan on drag, place on click (handled in onUp).
+        this.tapCandidate = true;
+      } else if (this.gesture.down(p.x, p.y, e)) {
         this.el.setPointerCapture(e.pointerId);
         this.pointers.set(e.pointerId, { x: p.x, y: p.y, t: performance.now() });
         this.intercepting = true;
@@ -254,7 +265,8 @@ export class Input {
     const p = this.local(e);
     const dt = performance.now() - this.downAt;
     if (this.moved < 6 && dt < 500) {
-      this.cb.click(p.x, p.y);
+      const tapped = this.tapCandidate && this.gesture?.active() && this.gesture.tap?.(p.x, p.y, e);
+      if (!tapped) this.cb.click(p.x, p.y);
     } else {
       const stale = performance.now() - this.lastT > 90;
       if (!stale) {
