@@ -45,6 +45,7 @@ export class Popup {
     inner.appendChild(content);
     node.appendChild(inner);
     node.appendChild(el('div', 'popup-arrow'));
+    node.style.visibility = 'hidden'; // until frame() has placed it
     this.host.appendChild(node);
     this.node = node;
     close.focus({ preventScroll: true });
@@ -71,7 +72,11 @@ export class Popup {
     let y = sy - h - 18;
     if (y < 66) y = sy + 22;
     y = clamp(y, 66, cam.height - h - 10);
-    this.node.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0)`;
+    // left/top, not transform: the pop-in/close animations own `transform` (fill both),
+    // which would otherwise override the position and pin the popup to the corner.
+    this.node.style.left = `${x.toFixed(1)}px`;
+    this.node.style.top = `${y.toFixed(1)}px`;
+    this.node.style.visibility = '';
     const arrow = this.node.querySelector('.popup-arrow') as HTMLElement | null;
     if (arrow) arrow.style.left = `${clamp(sx - x, 18, w - 18)}px`;
   }

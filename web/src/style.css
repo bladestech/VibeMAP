@@ -625,7 +625,7 @@ mark { background: var(--active); color: var(--grass); border-radius: 3px; paddi
 
 /* ---------- popup & tooltip ---------- */
 .popup {
-  position: absolute; z-index: 50; width: 264px;
+  position: absolute; left: 0; top: 0; z-index: 50; width: 264px;
   transform-origin: bottom center;
   animation: pop-in 0.34s var(--spring) both;
   pointer-events: auto;
