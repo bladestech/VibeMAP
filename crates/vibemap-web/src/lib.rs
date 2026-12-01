@@ -17,7 +17,7 @@ use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::task::{Context, Poll};
 use std::time::{Duration, UNIX_EPOCH};
 use tokio::sync::{broadcast, watch};
@@ -177,6 +177,16 @@ fn app(state: Arc<AppState>, stop: Arc<watch::Sender<bool>>, cors_any: bool) -> 
         .fallback(ui_handler)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(CompressionLayer::new())
+        // Defence in depth for a public-facing server. Framing stays allowed: server
+        // websites commonly embed the map in an iframe.
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::X_CONTENT_TYPE_OPTIONS,
+            HeaderValue::from_static("nosniff"),
+        ))
+        .layer(SetResponseHeaderLayer::if_not_present(
+            header::REFERRER_POLICY,
+            HeaderValue::from_static("strict-origin-when-cross-origin"),
+        ))
         .with_state(ctx);
     if cors_any {
         router.layer(SetResponseHeaderLayer::overriding(
@@ -255,7 +265,24 @@ fn encode_event(ev: &LiveEvent) -> Event {
     Event::default().event(name).data(json.unwrap_or_else(|_| "null".to_owned()))
 }
 
-async fn live_handler(State(ctx): State<Ctx>) -> impl IntoResponse {
+/// Cap on concurrent `/api/live` streams; each holds a socket and a broadcast receiver.
+pub const MAX_LIVE_STREAMS: usize = 2048;
+static LIVE_STREAMS: AtomicUsize = AtomicUsize::new(0);
+
+/// Decrements the live-stream count when an SSE stream is dropped.
+struct LiveSlot;
+impl Drop for LiveSlot {
+    fn drop(&mut self) {
+        LIVE_STREAMS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+async fn live_handler(State(ctx): State<Ctx>) -> Response {
+    if LIVE_STREAMS.fetch_add(1, Ordering::AcqRel) >= MAX_LIVE_STREAMS {
+        LIVE_STREAMS.fetch_sub(1, Ordering::AcqRel);
+        return (StatusCode::SERVICE_UNAVAILABLE, [(header::RETRY_AFTER, "30")]).into_response();
+    }
+    let slot = LiveSlot;
     // Subscribe before reading the snapshot so no event falls in between.
     let rx = ctx.app.live.subscribe();
     let players = ctx.app.players.read().clone();
@@ -269,8 +296,9 @@ async fn live_handler(State(ctx): State<Ctx>) -> impl IntoResponse {
     let stream = UntilStop {
         inner: Box::pin(first.chain(updates)),
         stop: Box::pin(wait_stop(ctx.stop.subscribe())),
+        _slot: slot,
     };
-    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15)))
+    Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))).into_response()
 }
 
 /// Resolves once the server's stop flag is set (or its sender is gone).
@@ -289,6 +317,7 @@ async fn wait_stop(mut rx: watch::Receiver<bool>) {
 struct UntilStop<S> {
     inner: Pin<Box<S>>,
     stop: Pin<Box<dyn Future<Output = ()> + Send>>,
+    _slot: LiveSlot,
 }
 
 impl<S: Stream> Stream for UntilStop<S> {

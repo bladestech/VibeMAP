@@ -99,19 +99,22 @@ export const MARKER_ICONS: string[] = [
 ];
 
 export function iconSvg(name: string, size = 18, cls = ''): string {
-  const paths = ICON_PATHS[name] ?? ICON_PATHS.pin;
+  // Names and sizes can come from plugin/editor data: own keys only, numeric size only.
+  const paths = hasIcon(name) ? ICON_PATHS[name] : ICON_PATHS.pin;
   const d = paths.map(p => `<path d="${p}"/>`).join('');
-  return `<svg class="icon ${cls}" width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+  const px = Number.isFinite(+size) ? Math.min(256, Math.max(1, +size)) : 18;
+  cls = cls.replace(/[^\w -]/g, '');
+  return `<svg class="icon ${cls}" width="${px}" height="${px}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 }
 
 const path2dCache = new Map<string, Path2D[]>();
 export function iconPath2D(name: string): Path2D[] {
   let hit = path2dCache.get(name);
   if (!hit) {
-    hit = (ICON_PATHS[name] ?? ICON_PATHS.pin).map(d => new Path2D(d));
+    hit = (hasIcon(name) ? ICON_PATHS[name] : ICON_PATHS.pin).map(d => new Path2D(d));
     path2dCache.set(name, hit);
   }
   return hit;
 }
 
-export function hasIcon(name: string): boolean { return name in ICON_PATHS; }
+export function hasIcon(name: string): boolean { return typeof name === 'string' && Object.prototype.hasOwnProperty.call(ICON_PATHS, name); }

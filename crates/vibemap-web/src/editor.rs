@@ -4,7 +4,8 @@
 //!   10 minutes. Each works once.
 //! - A login exchanges the token for a bearer session that lasts 24 hours. Sessions are kept in
 //!   memory and written to `<out>/editor_sessions.json`, so an admin stays logged in across a
-//!   daemon restart.
+//!   daemon restart. Only SHA-256 hashes of tokens and sessions are kept (in memory and on disk),
+//!   so a leaked sessions file cannot be replayed.
 //! - Secrets come from the OS CSPRNG (`getrandom`). They are compared in constant time and are
 //!   never logged.
 
@@ -36,7 +37,8 @@ pub fn now_secs() -> u64 {
 /// One token or session. Tokens use `used`; sessions never set it.
 #[derive(Debug, Clone)]
 struct Entry {
-    id: String,
+    /// SHA-256 of the secret; the secret itself is never stored.
+    hash: [u8; 32],
     player: String,
     expires_at: u64,
     used: bool,
@@ -68,7 +70,12 @@ pub struct Session {
 
 #[derive(Serialize, Deserialize)]
 struct PersistedSession {
-    id: String,
+    /// Hex SHA-256 of the session id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    hash: Option<String>,
+    /// Pre-0.1 files stored the plaintext id; it is hashed on load and never written again.
+    #[serde(default, skip_serializing)]
+    id: Option<String>,
     player: String,
     expires_at: u64,
 }
@@ -99,7 +106,14 @@ impl EditorAuth {
                 Ok(saved) => {
                     inner.sessions = saved
                         .into_iter()
-                        .map(|s| Entry { id: s.id, player: s.player, expires_at: s.expires_at, used: false })
+                        .filter_map(|s| {
+                            let hash = match (s.hash.as_deref(), s.id.as_deref()) {
+                                (Some(h), _) => from_hex(h)?,
+                                (None, Some(id)) => sha256(id),
+                                (None, None) => return None,
+                            };
+                            Some(Entry { hash, player: s.player, expires_at: s.expires_at, used: false })
+                        })
                         .collect();
                 }
                 Err(e) => {
@@ -120,7 +134,7 @@ impl EditorAuth {
             let mut inner = self.inner.lock();
             let pruned = inner.prune(now);
             inner.tokens.push(Entry {
-                id: token.clone(),
+                hash: sha256(&token),
                 player: player.to_owned(),
                 expires_at: now + TOKEN_TTL_SECS,
                 used: false,
@@ -150,13 +164,14 @@ impl EditorAuth {
             if !live {
                 return None;
             }
+            let id = random_token();
             let session = Entry {
-                id: random_token(),
+                hash: sha256(&id),
                 player: player.clone(),
                 expires_at: now + SESSION_TTL_SECS,
                 used: false,
             };
-            let out = Session { id: session.id.clone(), player, expires_at: session.expires_at };
+            let out = Session { id, player, expires_at: session.expires_at };
             inner.sessions.push(session);
             out
         };
@@ -169,7 +184,7 @@ impl EditorAuth {
         let inner = self.inner.lock();
         let idx = position_of(&inner.sessions, presented)?;
         let e = &inner.sessions[idx];
-        (e.expires_at > now).then(|| Session { id: e.id.clone(), player: e.player.clone(), expires_at: e.expires_at })
+        (e.expires_at > now).then(|| Session { id: presented.to_owned(), player: e.player.clone(), expires_at: e.expires_at })
     }
 
     /// Ends a session. Returns whether one was removed.
@@ -199,7 +214,7 @@ impl EditorAuth {
             .lock()
             .sessions
             .iter()
-            .map(|s| PersistedSession { id: s.id.clone(), player: s.player.clone(), expires_at: s.expires_at })
+            .map(|s| PersistedSession { hash: Some(to_hex(&s.hash)), id: None, player: s.player.clone(), expires_at: s.expires_at })
             .collect();
         let result = serde_json::to_vec(&saved)
             .map_err(io::Error::other)
@@ -218,9 +233,10 @@ impl EditorAuth {
 /// Index of the entry whose id equals `presented`. Every entry is compared, so the time taken does
 /// not depend on where a match sits.
 fn position_of(entries: &[Entry], presented: &str) -> Option<usize> {
+    let want = sha256(presented);
     let mut found = None;
     for (i, e) in entries.iter().enumerate() {
-        if ct_eq(e.id.as_bytes(), presented.as_bytes()) {
+        if ct_eq(&e.hash, &want) {
             found = Some(i);
         }
     }
@@ -230,6 +246,41 @@ fn position_of(entries: &[Entry], presented: &str) -> Option<usize> {
 /// Equality without an early exit on the first differing byte. Lengths are not secret here.
 pub(crate) fn ct_eq(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+fn sha256(s: &str) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(s.as_bytes()).into()
+}
+
+fn to_hex(b: &[u8; 32]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut s = String::with_capacity(64);
+    for &x in b {
+        s.push(char::from(HEX[usize::from(x >> 4)]));
+        s.push(char::from(HEX[usize::from(x & 15)]));
+    }
+    s
+}
+
+fn from_hex(s: &str) -> Option<[u8; 32]> {
+    let s = s.as_bytes();
+    if s.len() != 64 {
+        return None;
+    }
+    let nib = |c: u8| -> Option<u8> {
+        match c {
+            b'0'..=b'9' => Some(c - b'0'),
+            b'a'..=b'f' => Some(c - b'a' + 10),
+            b'A'..=b'F' => Some(c - b'A' + 10),
+            _ => None,
+        }
+    };
+    let mut out = [0u8; 32];
+    for (i, o) in out.iter_mut().enumerate() {
+        *o = (nib(s[2 * i])? << 4) | nib(s[2 * i + 1])?;
+    }
+    Some(out)
 }
 
 /// 32 random bytes as unpadded base64url (43 characters).
@@ -443,6 +494,40 @@ mod unit_tests {
         assert!(auth.logout(&s.id));
         assert!(auth.session(&s.id, 0).is_none());
         assert!(!auth.logout(&s.id));
+    }
+
+    #[test]
+    fn sessions_are_persisted_as_hashes_and_legacy_files_migrate() {
+        let dir = std::env::temp_dir().join(format!("vibemap-editor-{}", random_token()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = now_secs();
+        let auth = EditorAuth::load(&dir);
+        let t = auth.issue_token("Cy", now);
+        let s = auth.login(&t, now).unwrap();
+        let file = std::fs::read_to_string(dir.join(SESSIONS_FILE)).unwrap();
+        assert!(!file.contains(&s.id), "plaintext session id must not be written");
+        assert!(file.contains(&to_hex(&sha256(&s.id))));
+        // A restart still accepts the session.
+        let again = EditorAuth::load(&dir);
+        assert_eq!(again.session(&s.id, now).map(|x| x.player), Some("Cy".to_owned()));
+
+        // Old plaintext format is hashed on load and rewritten without the id.
+        let legacy = format!(r#"[{{"id":"legacy-secret","player":"Old","expires_at":{}}}]"#, now + 60);
+        std::fs::write(dir.join(SESSIONS_FILE), legacy).unwrap();
+        let migrated = EditorAuth::load(&dir);
+        assert!(migrated.session("legacy-secret", now).is_some());
+        assert!(migrated.logout("legacy-secret"));
+        let file = std::fs::read_to_string(dir.join(SESSIONS_FILE)).unwrap();
+        assert!(!file.contains("legacy-secret"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hex_roundtrip_and_rejects_garbage() {
+        let h = sha256("x");
+        assert_eq!(from_hex(&to_hex(&h)), Some(h));
+        assert_eq!(from_hex("zz"), None);
+        assert_eq!(from_hex(&"g".repeat(64)), None);
     }
 
     #[test]

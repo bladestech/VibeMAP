@@ -43,7 +43,6 @@ tracing-subscriber = { version = "0.3.23", features = ["env-filter"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 parking_lot = "0.13.0"
 getrandom = "0.4.3"
-criterion = "0.8.2"
 
 [profile.release]
 lto = "fat"
