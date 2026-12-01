@@ -909,90 +909,96 @@ export class TileRenderer {
     const lodFor = (dist: number): number =>
       clamp(Math.round(Math.log2(Math.max(dist, 1) / focal)), 0, this.maxLod);
     const Lmax = Math.min(this.maxLod, ideal + 4);
-    interface Sel { L: number; tx: number; tz: number; D: number; want: number }
-    const cands: Sel[] = [];
-    for (let L = Lmax; L >= 0; L--) {
-      const size = this.tileSize * (1 << L);
-      const tx0 = Math.floor(gb.minX / size), tx1 = Math.floor(gb.maxX / size);
-      const tz0 = Math.floor(gb.minZ / size), tz1 = Math.floor(gb.maxZ / size);
-      for (let tz = tz0; tz <= tz1; tz++) {
-        for (let tx = tx0; tx <= tx1; tx++) {
-          const cxw = (tx + 0.5) * size, czw = (tz + 0.5) * size;
-          const D = Math.hypot(cxw - eye[0], czw - eye[2]);
-          if (D - size * 0.75 > fogFar) continue;
-          const want = lodFor(D);
-          if (L < want) continue; // finer than this distance warrants
-          cands.push({ L, tx, tz, D, want });
-        }
-      }
-    }
-
-    // Budget the frame: past nearR the far field is pushed to coarser lods, so a tall
-    // viewport never asks for more tiles than the caches can hold. Near field is exempt.
+    // Quadtree selection: start from coarse tiles over the ground footprint and split a
+    // tile only where it is in view and finer detail is warranted, so every spot gets
+    // exactly one tile. (Selecting every warranted lod and asking coarse tiles to "stand
+    // down" left low-res tiles drawing under sharp ones whenever their children were
+    // off-screen: zooming in made the picture worse.)
+    interface Sel { L: number; tx: number; tz: number; D: number }
+    // Eye to the nearest point of a tile: a big tile beside the camera must split even
+    // when its centre is far away.
+    const nearest = (x0: number, z0: number, size: number): number => {
+      const dx = Math.max(x0 - eye[0], 0, eye[0] - (x0 + size));
+      const dz = Math.max(z0 - eye[2], 0, eye[2] - (z0 + size));
+      return Math.hypot(dx, dz);
+    };
+    // Budget: past nearR the far field is pushed coarser so a frame stays within
+    // FRAME_BUDGET tiles; the near field is exempt.
     let nearR = fogFar;
     const floorLod = (D: number): number =>
       D <= nearR ? 0 : clamp(Math.ceil(Math.log2(D / nearR)), 0, Lmax);
-    for (let pass = 0; pass < 12 && nearR > focal; pass++) {
-      let n = 0;
-      for (const c of cands) if (c.L >= floorLod(c.D)) n++;
-      if (n <= FRAME_BUDGET) break;
+    const selectLeaves = (): Sel[] => {
+      const out: Sel[] = [];
+      const visit = (L: number, tx: number, tz: number): void => {
+        const size = this.tileSize * (1 << L);
+        const x0 = tx * size, z0 = tz * size;
+        if (x0 + size < gb.minX || x0 > gb.maxX || z0 + size < gb.minZ || z0 > gb.maxZ) return;
+        const D = nearest(x0, z0, size);
+        if (D > fogFar) return;
+        if (L > 0 && L > Math.max(lodFor(D), floorLod(D))) {
+          for (let dz = 0; dz < 2; dz++) for (let dx = 0; dx < 2; dx++) visit(L - 1, tx * 2 + dx, tz * 2 + dz);
+          return;
+        }
+        out.push({ L, tx, tz, D });
+      };
+      const rs = this.tileSize * (1 << Lmax);
+      for (let tz = Math.floor(gb.minZ / rs); tz <= Math.floor(gb.maxZ / rs); tz++) {
+        for (let tx = Math.floor(gb.minX / rs); tx <= Math.floor(gb.maxX / rs); tx++) visit(Lmax, tx, tz);
+      }
+      return out;
+    };
+    let leaves = selectLeaves();
+    for (let pass = 0; pass < 12 && leaves.length > FRAME_BUDGET && nearR > focal; pass++) {
       nearR *= 0.65;
-    }
-    const byLod: Sel[][] = [];
-    for (let L = Lmax; L >= 0; L--) byLod[L] = [];
-    const selected = new Set<string>();
-    for (const c of cands) {
-      if (c.L < floorLod(c.D)) continue;
-      byLod[c.L].push(c);
-      selected.add(this.key(world, c.L, c.tx, c.tz));
+      leaves = selectLeaves();
     }
 
-    // Request near-first so the foreground resolves before the horizon.
-    cands.sort((a, b) => a.D - b.D);
-    for (const t of cands) {
-      if (t.L < floorLod(t.D)) continue;
+    // Request near-first so the foreground resolves before the horizon. Each leaf also
+    // keeps a tile two levels coarser warm: the placeholder while the leaf loads.
+    leaves.sort((a, b) => a.D - b.D);
+    for (const t of leaves) {
       this.request(world, t.L, t.tx, t.tz, now, t.D);
       hf?.request(world, t.L, t.tx, t.tz, now, t.D);
+      const pl = Math.min(this.maxLod, t.L + 2);
+      if (pl > t.L) this.request(world, pl, t.tx >> (pl - t.L), t.tz >> (pl - t.L), now, t.D + 1e7);
     }
 
     this.drawn.clear();
-    for (let L = Lmax; L >= 0; L--) {
+    for (const t of leaves) {
+      const L = t.L;
       const size = this.tileSize * (1 << L);
-      for (const t of byLod[L]) {
-        const own = this.cache.get(this.key(world, L, t.tx, t.tz));
-        let e: TileEntry | null = null;
-        let tu = 0, tv = 0, ts = 1;
-        if (this.drawable(own) && own.tex) {
-          // Coarser-than-wanted tiles are placeholders: stand down only when all four
-          // children are selected this frame, faded in, and warranted at their distance.
-          if (L > t.want && this.childrenCover(world, L, t.tx, t.tz, now, eye, lodFor, selected)) continue;
-          e = own;
-        } else if (!own || own.state !== 'missing') {
-          // Never leave a hole: borrow the nearest ready ancestor's quadrant. Skip it
-          // when that ancestor is itself selected, since it already covers this area.
-          const anc = this.ancestorColor(world, L, t.tx, t.tz);
-          if (anc && !selected.has(anc.e.key)) { e = anc.e; tu = anc.u; tv = anc.v; ts = anc.s; }
-        }
-        if (!e || !e.tex) continue;
-        const srcLod = e.lod;
-        const a = this.alpha(e, now, FADE_MS);
-        const hInfo = hf ? this.heightFor(world, L, t.tx, t.tz, now) : null;
-        const px = size * focal / Math.max(t.D, size * 0.25);
-        const n = this.pickGrid(px / 6 * this.q);
-        const grid = this.grid(n);
-        gl.uniform4f(mesh.u.uTile, t.tx * size, t.tz * size, size, size);
-        gl.uniform4f(mesh.u.uTexRect, tu, tv, ts, ts);
-        gl.uniform1f(mesh.u.uBlockSpan, Math.pow(2, L));
-        gl.uniform1f(mesh.u.uFlat, cam.groundY((t.tx + 0.5) * size, (t.tz + 0.5) * size));
-        this.bindHeight(mesh, hInfo);
-        this.setTint(mesh, srcLod);
-        gl.bindVertexArray(grid.vao);
-        gl.activeTexture(gl.TEXTURE0);
+      const own = this.cache.get(this.key(world, L, t.tx, t.tz));
+      const ownOk = this.drawable(own) && !!own.tex;
+      const a = ownOk ? this.alpha(own!, now, FADE_MS) : 0;
+      // Placeholder for a tile that isn't loaded yet or is still fading in (and isn't
+      // outside the world): the nearest ready ancestor's quadrant, drawn underneath.
+      const needAnc = !ownOk ? !own || own.state !== 'missing' : a < 1 && !own!.prevTex;
+      const anc = needAnc ? this.ancestorColor(world, L, t.tx, t.tz) : null;
+      if (!ownOk && !anc) continue;
+      const hInfo = hf ? this.heightFor(world, L, t.tx, t.tz, now) : null;
+      const px = size * focal / Math.max(t.D, size * 0.25);
+      const grid = this.grid(this.pickGrid(px / 6 * this.q));
+      gl.uniform4f(mesh.u.uTile, t.tx * size, t.tz * size, size, size);
+      gl.uniform1f(mesh.u.uBlockSpan, Math.pow(2, L));
+      gl.uniform1f(mesh.u.uFlat, cam.groundY((t.tx + 0.5) * size, (t.tz + 0.5) * size));
+      this.bindHeight(mesh, hInfo);
+      gl.bindVertexArray(grid.vao);
+      gl.activeTexture(gl.TEXTURE0);
+      // Same geometry for every pass, so LEQUAL lets later passes through at equal depth.
+      if (anc && anc.e.tex) {
+        gl.uniform4f(mesh.u.uTexRect, anc.u, anc.v, anc.s, anc.s);
+        this.setTint(mesh, anc.e.lod);
+        gl.bindTexture(gl.TEXTURE_2D, anc.e.tex);
+        gl.uniform1f(mesh.u.uAlpha, 1);
+        gl.drawElements(gl.TRIANGLES, grid.count, gl.UNSIGNED_INT, 0);
+      }
+      if (ownOk) {
+        const e = own!;
+        gl.uniform4f(mesh.u.uTexRect, 0, 0, 1, 1);
+        this.setTint(mesh, e.lod);
         if (e.prevTex) {
+          // Live refresh: old image underneath, new one crossfades over it.
           const pa = this.reduced ? 1 : clamp((now - e.prevBorn) / REFRESH_FADE_MS, 0, 1);
-          // Crossfade on identical geometry: LEQUAL lets the second pass through at the
-          // same depth. No polygon offset: it pulled refreshing coarse placeholders in
-          // front of the finer tiles drawn after them (a visible "clone" for ~400 ms).
           gl.bindTexture(gl.TEXTURE_2D, e.prevTex);
           gl.uniform1f(mesh.u.uAlpha, 1);
           gl.drawElements(gl.TRIANGLES, grid.count, gl.UNSIGNED_INT, 0);
@@ -1002,9 +1008,10 @@ export class TileRenderer {
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
         gl.uniform1f(mesh.u.uAlpha, a);
         gl.drawElements(gl.TRIANGLES, grid.count, gl.UNSIGNED_INT, 0);
-        this.drawn.add(e.key);
-        this.lodHist[srcLod]++;
       }
+      const shown = ownOk ? own! : anc!.e;
+      this.drawn.add(shown.key);
+      this.lodHist[shown.lod]++;
     }
     gl.depthMask(false);
     gl.disable(gl.DEPTH_TEST);
@@ -1028,28 +1035,6 @@ export class TileRenderer {
   private pickGrid(target: number): number {
     for (const g of GRIDS) if (g >= target) return g;
     return GRIDS[GRIDS.length - 1];
-  }
-
-  /** Coarse placeholder stands down once all four finer children are selected this
-   *  frame, fully faded in, and each child's distance warrants drawing it at lod-1. */
-  private childrenCover(
-    world: string, lod: number, tx: number, tz: number, now: number,
-    eye: [number, number, number], lodFor: (dist: number) => number, selected: Set<string>
-  ): boolean {
-    const size = this.tileSize * (1 << (lod - 1));
-    for (let dz = 0; dz < 2; dz++) {
-      for (let dx = 0; dx < 2; dx++) {
-        const cx = tx * 2 + dx, cz = tz * 2 + dz;
-        const key = this.key(world, lod - 1, cx, cz);
-        if (!selected.has(key)) return false;
-        const c = this.cache.get(key);
-        // A refreshing child crossfades over its old texture, so it still covers.
-        if (!this.drawable(c) || (this.alpha(c, now, FADE_MS) < 1 && !c.prevTex)) return false;
-        const D = Math.hypot((cx + 0.5) * size - eye[0], (cz + 0.5) * size - eye[2]);
-        if (lodFor(D) > lod - 1) return false;
-      }
-    }
-    return true;
   }
 
   private evict(): void {
