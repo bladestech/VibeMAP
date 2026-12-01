@@ -84,7 +84,17 @@ export class Input {
     return { x: e.clientX - r.left, y: e.clientY - r.top };
   }
 
+  /** Presses on controls inside the map (widget buttons, player "follow" buttons, inputs)
+   *  belong to them. Capturing the pointer for those retargeted the click to the map, so
+   *  widget close/collapse never fired. */
+  private onUi(e: Event): boolean {
+    const t = e.target as Element | null;
+    return !!t && t !== this.el && typeof t.closest === 'function' &&
+      !!t.closest('button, [role="button"], a, input, select, textarea, label, .widget');
+  }
+
   private onDown = (e: PointerEvent): void => {
+    if (this.onUi(e)) return;
     this.suppressCtx = false;
     if (e.button === 2) {
       // Right-drag orbits/tilts in 3D; a plain right-click still opens the menu.
@@ -270,6 +280,7 @@ export class Input {
   };
 
   private onDbl = (e: MouseEvent): void => {
+    if (this.onUi(e)) return;
     e.preventDefault();
     const p = this.local(e);
     if (this.gesture && this.gesture.active() && this.gesture.dbl(p.x, p.y)) return;
