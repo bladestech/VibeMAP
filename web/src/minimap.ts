@@ -24,6 +24,8 @@ export class Minimap {
   private bounds: Bounds | null = null;
   private lastWorld = '';
   private loadToken = 0;
+  /** The camera bounds the current overview was built from (null = unbounded world). */
+  private srcBounds: Bounds | null | undefined = undefined;
   private collapsed = false;
   private dragging = false;
   private dpr = Math.min(window.devicePixelRatio || 1, 2);
@@ -91,15 +93,19 @@ export class Minimap {
   /** Rebuild the overview when the world (or its bounds) changes. */
   refresh(): void {
     const w = this.host.world();
-    const b = this.host.cam.bounds;
-    if (w === this.lastWorld && this.overview && this.bounds === b) return;
+    const b = this.host.cam.bounds ?? null;
+    // Compare against the camera's own value (not the defaulted copy) so an unbounded
+    // world doesn't restart the build every frame; an in-flight build counts as done.
+    if (w === this.lastWorld && b === this.srcBounds) return;
     this.lastWorld = w;
+    this.srcBounds = b;
     this.bounds = b ?? { minX: -2048, maxX: 2048, minZ: -2048, maxZ: 2048 };
     void this.build();
   }
 
   private async build(): Promise<void> {
     const token = ++this.loadToken;
+    this.overview = null;
     const b = this.bounds!;
     const world = this.lastWorld;
     const lod = this.host.maxLod();

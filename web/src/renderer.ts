@@ -545,7 +545,8 @@ export class TileRenderer {
     if (!e) { this.closeImage(img); return; }
     const now = performance.now();
     if (!img) {
-      if (e.state !== 'ready') e.state = 'missing';
+      // A failed refresh keeps showing the old image; only never-loaded tiles go missing.
+      e.state = e.tex || e.img ? 'ready' : 'missing';
       return;
     }
     if (e.state === 'ready' && (e.tex || e.img)) {
@@ -635,13 +636,19 @@ export class TileRenderer {
     gl.uniform1f(prog.u.uTintOn, 1);
   }
 
+  /** Has an image to show. A tile being refreshed (state 'loading' after an SSE
+   *  invalidate) keeps its old texture and stays drawable until the new one crossfades in. */
+  private drawable(e: TileEntry | null | undefined): e is TileEntry {
+    return !!e && e.state !== 'missing' && !!(e.tex || e.img);
+  }
+
   /** Nearest ready colour ancestor with the UV quadrant transform to reach the child. */
   private ancestorColor(world: string, lod: number, tx: number, tz: number): { e: TileEntry; u: number; v: number; s: number } | null {
     let l = lod + 1, x = tx >> 1, z = tz >> 1;
     let u = (tx & 1) * 0.5, v = (tz & 1) * 0.5, s = 0.5;
     while (l <= this.maxLod) {
       const e = this.cache.get(this.key(world, l, x, z));
-      if (e && e.state === 'ready' && e.tex) { this.usedNow.add(e.key); return { e, u, v, s }; }
+      if (this.drawable(e) && e.tex) { this.usedNow.add(e.key); return { e, u, v, s }; }
       u = (x & 1) * 0.5 + u * 0.5; v = (z & 1) * 0.5 + v * 0.5; s *= 0.5;
       l++; x >>= 1; z >>= 1;
     }
@@ -736,7 +743,7 @@ export class TileRenderer {
         for (let tx = tx0; tx <= tx1; tx++) {
           const prio = Math.hypot((tx + 0.5) * size - cam.cx, (tz + 0.5) * size - cam.cz);
           const e = this.request(world, L, tx, tz, now, prio);
-          if (!e || e.state === 'missing' || e.state !== 'ready') continue;
+          if (!this.drawable(e)) continue;
           const sx = (tx * size - cam.cx) * s + cam.width / 2;
           const sy = (tz * size - cam.cz) * s + cam.height / 2;
           const sw = size * s, sh = size * s;
@@ -946,7 +953,7 @@ export class TileRenderer {
         const own = this.cache.get(this.key(world, L, t.tx, t.tz));
         let e: TileEntry | null = null;
         let tu = 0, tv = 0, ts = 1;
-        if (own && own.state === 'ready' && own.tex) {
+        if (this.drawable(own) && own.tex) {
           // Coarser-than-wanted tiles are placeholders: stand down only when all four
           // children are selected this frame, faded in, and warranted at their distance.
           if (L > t.want && this.childrenCover(world, L, t.tx, t.tz, now, eye, lodFor, selected)) continue;
@@ -1028,7 +1035,7 @@ export class TileRenderer {
         const key = this.key(world, lod - 1, cx, cz);
         if (!selected.has(key)) return false;
         const c = this.cache.get(key);
-        if (!c || c.state !== 'ready' || this.alpha(c, now, FADE_MS) < 1) return false;
+        if (!this.drawable(c) || this.alpha(c, now, FADE_MS) < 1) return false;
         const D = Math.hypot((cx + 0.5) * size - eye[0], (cz + 0.5) * size - eye[2]);
         if (lodFor(D) > lod - 1) return false;
       }

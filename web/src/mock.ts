@@ -336,8 +336,8 @@ export function createMockBackend(): Backend {
   // --- tile workers -------------------------------------------------------
   const workers: Worker[] = [];
   const pendingJobs = new Map<number, (buf: ArrayBuffer | null) => void>();
-  let jobSeq = 0, workerSeq = 0;
-  for (let i = 0; i < 2; i++) {
+  let jobSeq = 0, workerSeq = 0;  const nWorkers = Math.min(6, Math.max(2, Math.floor((navigator.hardwareConcurrency || 4) / 2)));
+  for (let i = 0; i < nWorkers; i++) {
     const wk = new Worker(new URL('./mock.worker.ts', import.meta.url), { type: 'module' });
     wk.onmessage = (ev: MessageEvent<{ id: number; buffer: ArrayBuffer }>) => {
       const cb = pendingJobs.get(ev.data.id);
