@@ -66,8 +66,7 @@ fn build_settings(out: &Path) -> Settings {
 
     let format = match &base {
         Some(s) => s.format.clone(),
-        None if has_png_tiles(out) => "png".to_owned(),
-        None => "webp".to_owned(),
+        None => newest_tile_format(out).unwrap_or("webp").to_owned(),
     };
     Settings {
         version: env!("CARGO_PKG_VERSION").to_owned(),
@@ -92,12 +91,65 @@ fn has_height_tiles(out: &Path) -> bool {
     })
 }
 
-/// True if any world's lod-0 directory holds a PNG tile.
-fn has_png_tiles(out: &Path) -> bool {
-    let Ok(worlds) = fs::read_dir(out.join("tiles")) else { return false };
-    worlds.flatten().any(|w| {
-        fs::read_dir(w.path().join("0"))
-            .map(|tiles| tiles.flatten().any(|t| t.file_name().to_str().is_some_and(|n| n.ends_with(".png"))))
-            .unwrap_or(false)
-    })
+/// Format ("webp" or "png") of the most recently written lod-0 colour tile, so a folder
+/// holding leftovers of both formats serves what the last render produced. Height tiles
+/// (`.h.png`) are not colour tiles and are ignored: counting them made every folder with
+/// 3D heights look like a PNG render.
+fn newest_tile_format(out: &Path) -> Option<&'static str> {
+    let worlds = fs::read_dir(out.join("tiles")).ok()?;
+    let mut best: Option<(std::time::SystemTime, &'static str)> = None;
+    for w in worlds.flatten() {
+        let Ok(tiles) = fs::read_dir(w.path().join("0")) else { continue };
+        for t in tiles.flatten() {
+            let name = t.file_name();
+            let Some(name) = name.to_str() else { continue };
+            let fmt = if name.ends_with(".webp") {
+                "webp"
+            } else if name.ends_with(".png") && !name.ends_with(".h.png") {
+                "png"
+            } else {
+                continue;
+            };
+            let mtime = t.metadata().and_then(|m| m.modified()).unwrap_or(std::time::UNIX_EPOCH);
+            if best.is_none_or(|(b, _)| mtime > b) {
+                best = Some((mtime, fmt));
+            }
+        }
+    }
+    best.map(|(_, f)| f)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp(tag: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("vibemap-serve-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&d);
+        fs::create_dir_all(d.join("tiles/world/0")).unwrap();
+        d
+    }
+
+    #[test]
+    fn height_tiles_do_not_make_a_webp_render_look_like_png() {
+        let d = tmp("heights");
+        fs::write(d.join("tiles/world/0/0_0.webp"), b"x").unwrap();
+        fs::write(d.join("tiles/world/0/0_0.h.png"), b"x").unwrap();
+        assert_eq!(newest_tile_format(&d), Some("webp"));
+        assert_eq!(build_settings(&d).format, "webp");
+        let _ = fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn mixed_formats_follow_the_newest_colour_tile() {
+        let d = tmp("mixed");
+        fs::write(d.join("tiles/world/0/0_0.png"), b"old").unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        fs::write(d.join("tiles/world/0/1_0.webp"), b"new").unwrap();
+        assert_eq!(newest_tile_format(&d), Some("webp"));
+        let _ = fs::remove_dir_all(&d);
+        let e = tmp("empty");
+        assert_eq!(newest_tile_format(&e), None);
+        let _ = fs::remove_dir_all(&e);
+    }
 }
