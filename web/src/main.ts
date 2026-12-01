@@ -157,6 +157,40 @@ const heights = new HeightField((w, l, x, z) =>
   backend?.loadHeightTile ? backend.loadHeightTile(w, l, x, z) : Promise.resolve(null));
 renderer.attachHeights(heights);
 cam.heightFn = (x, z) => heights.sample(world, x, z);
+
+// ---------- ?debug overlay ----------
+const debugQuery = new URLSearchParams(location.search);
+renderer.debugTint = debugQuery.get('debug') === 'tiles';
+const debugHud = debugQuery.has('debug') ? el('div', 'debug-hud glass') : null;
+if (debugHud) {
+  debugHud.innerHTML = `
+    <div class="dbg-row"><span class="dbg-k">tiles</span><span class="dbg-v" data-d="tiles"></span></div>
+    <div class="dbg-row"><span class="dbg-k">height</span><span class="dbg-v" data-d="height"></span></div>
+    <div class="dbg-row"><span class="dbg-k">evict/s</span><span class="dbg-v" data-d="evict"></span></div>
+    <div class="dbg-row"><span class="dbg-k">req/s</span><span class="dbg-v" data-d="req"></span></div>
+    <div class="dbg-row"><span class="dbg-k">frame</span><span class="dbg-v" data-d="frame"></span></div>
+    <div class="dbg-row"><span class="dbg-k">lod</span><span class="dbg-v" data-d="lod"></span></div>
+  `;
+  app.appendChild(debugHud);
+}
+const dbgField = (name: string): HTMLElement | null =>
+  debugHud ? debugHud.querySelector(`[data-d="${name}"]`) : null;
+const dbgTiles = dbgField('tiles'), dbgHeight = dbgField('height'), dbgEvict = dbgField('evict');
+const dbgReq = dbgField('req'), dbgFrame = dbgField('frame'), dbgLod = dbgField('lod');
+let lastDebug = 0;
+
+function updateDebug(now: number): void {
+  if (!debugHud || now - lastDebug < 200) return;
+  lastDebug = now;
+  const s = renderer.debugStats();
+  if (dbgTiles) dbgTiles.textContent = `want ${s.wanted} · draw ${s.drawn} · load ${s.loading} · cache ${s.cached}`;
+  if (dbgHeight) dbgHeight.textContent = `load ${s.hLoading} · cache ${s.hCached}`;
+  if (dbgEvict) dbgEvict.textContent = `colour ${s.evictedPerSec} · height ${s.hEvictedPerSec}`;
+  if (dbgReq) dbgReq.textContent = `colour ${s.requestsPerSec} · height ${s.hRequestsPerSec}`;
+  if (dbgFrame) dbgFrame.textContent = `${s.frameMs.toFixed(1)} ms · mesh ${s.quality}%`;
+  if (dbgLod) dbgLod.textContent = s.lodHist.map((n, l) => `${l}:${n}`).join(' ');
+}
+
 const popup = new Popup(map);
 const tooltip = new Tooltip();
 const layerPanel = new LayerPanel();
@@ -775,6 +809,7 @@ function frame(now: number): void {
   popup.frame(cam);
   minimap.frame();
   updateHud(now);
+  updateDebug(now);
   if (camDirty || wasFollowing) writeHash();
 }
 

@@ -443,6 +443,18 @@ mark { background: var(--active); color: var(--grass); border-radius: 3px; paddi
 }
 .scalebar-text { font-size: 9.5px; color: var(--text-faint); letter-spacing: 0.05em; }
 
+/* ---------- ?debug overlay ---------- */
+.debug-hud {
+  position: absolute; left: 12px; top: calc(var(--navbar-h) + 22px); z-index: 47;
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 8px 11px; pointer-events: none; user-select: none;
+  font: 600 10.5px/1.35 var(--mono); color: var(--text-dim);
+  white-space: nowrap;
+}
+.dbg-row { display: flex; gap: 8px; }
+.dbg-k { color: var(--grass); min-width: 52px; }
+.dbg-v { color: var(--text); }
+
 /* ---------- zoom toolbar ---------- */
 .zoombar {
   position: absolute; right: 12px; bottom: 12px; z-index: 30;

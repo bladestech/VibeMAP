@@ -198,8 +198,12 @@ export class Camera {
     const lim = maxDist > 0 ? maxDist : r.d * 6;
     if (!this.gbCache || this.gbLim !== lim) {
       const yLo = this.ty - 320 * this.exaggeration;
-      let minX = Math.min(r.ex, this.cx), maxX = Math.max(r.ex, this.cx);
-      let minZ = Math.min(r.ez, this.cz), maxZ = Math.max(r.ez, this.cz);
+      // Seed with the eye–target segment padded out to the near plane: the ground
+      // under and behind the target must stay selected even when the bottom-edge
+      // rays graze the horizon and never reach a low ground plane.
+      const nearPad = r.d * 0.05;
+      let minX = Math.min(r.ex, this.cx) - nearPad, maxX = Math.max(r.ex, this.cx) + nearPad;
+      let minZ = Math.min(r.ez, this.cz) - nearPad, maxZ = Math.max(r.ez, this.cz) + nearPad;
       const eat = (sx: number, sy: number): void => {
         const px = (sx - this.width / 2) / r.focal, py = (this.height / 2 - sy) / r.focal;
         const dx = r.fx + r.rx * px + r.ux * py;
@@ -214,7 +218,7 @@ export class Camera {
       const w = this.width, h = this.height;
       eat(0, 0); eat(w / 2, 0); eat(w, 0);
       eat(0, h / 2); eat(w, h / 2);
-      eat(0, h); eat(w / 2, h); eat(w, h);
+      eat(0, h); eat(w * 0.25, h); eat(w / 2, h); eat(w * 0.75, h); eat(w, h);
       this.gbCache = { minX, maxX, minZ, maxZ };
       this.gbLim = lim;
     }

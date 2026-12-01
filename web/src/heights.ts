@@ -23,9 +23,17 @@ const DEFAULT_HEIGHT = 62;
 export class HeightField {
   private loader: HeightLoader;
   private cache = new Map<string, HeightTile>();
-  private queue: { world: string; lod: number; tx: number; tz: number; key: string }[] = [];
+  private queue: { world: string; lod: number; tx: number; tz: number; key: string; prio: number }[] = [];
   private active = 0;
   private minYs = new Map<string, number>();
+  // Tiles touched this frame / last frame are never evicted (live-frame protection).
+  private usedNow = new Set<string>();
+  private usedPrev = new Set<string>();
+  private evictCount = 0;
+  private reqCount = 0;
+  private statWindow = 0;
+  evictedPerSec = 0;
+  requestsPerSec = 0;
   gl: WebGL2RenderingContext | null = null;
   tileSize = 512;
   maxLod = 6;
@@ -45,23 +53,58 @@ export class HeightField {
     return this.cache.get(this.key(world, lod, tx, tz)) ?? null;
   }
 
-  request(world: string, lod: number, tx: number, tz: number, now: number): HeightTile | null {
+  /** Start a new frame: rotate the live-tile protection window. */
+  beginFrame(): void {
+    const old = this.usedPrev;
+    this.usedPrev = this.usedNow;
+    this.usedNow = old;
+    this.usedNow.clear();
+  }
+
+  request(world: string, lod: number, tx: number, tz: number, now: number, prio = 0): HeightTile | null {
     if (lod < 0 || lod > this.maxLod) return null;
     const key = this.key(world, lod, tx, tz);
+    this.usedNow.add(key);
     let e = this.cache.get(key);
     if (e) { e.lastUsed = now; return e; }
     e = { key, world, lod, tx, tz, state: 'loading', full: null, small: null, size: this.tileSize, tex: null, lastUsed: now };
     this.cache.set(key, e);
-    this.queue.push({ world, lod, tx, tz, key });
+    this.queue.push({ world, lod, tx, tz, key, prio });
     this.pending++;
     this.pump();
     return e;
   }
 
+  /** Drop queued/in-flight jobs for tiles no longer wanted this frame. */
+  cancelUnwanted(): void {
+    const keep = (k: string): boolean => this.usedNow.has(k) || this.usedPrev.has(k);
+    const dropped = new Set<string>();
+    if (this.queue.length) {
+      this.queue = this.queue.filter(j => {
+        if (keep(j.key)) return true;
+        dropped.add(j.key);
+        return false;
+      });
+    }
+    for (const [key, t] of this.cache) {
+      if (t.state !== 'loading' || keep(key)) continue;
+      this.dispose(t);
+      this.cache.delete(key);
+      // Queued jobs never run their finally; in-flight ones still decrement pending.
+      if (dropped.has(key)) this.pending--;
+    }
+  }
+
   private pump(): void {
     while (this.active < MAX_CONCURRENT && this.queue.length > 0) {
-      const job = this.queue.shift()!;
+      // Near-first: pick the lowest-priority-value job (distance to camera).
+      let bi = 0;
+      for (let i = 1; i < this.queue.length; i++) {
+        if (this.queue[i].prio < this.queue[bi].prio) bi = i;
+      }
+      const job = this.queue.splice(bi, 1)[0];
       this.active++;
+      this.reqCount++;
       this.loader(job.world, job.lod, job.tx, job.tz)
         .then(data => this.arrive(job.key, data))
         .catch(() => this.arrive(job.key, null))
@@ -80,16 +123,17 @@ export class HeightField {
     this.evict();
   }
 
-  /** Nearest ready ancestor with the UV quadrant transform to reach the child. */
+  /** Nearest ready ancestor with the UV quadrant transform to reach the child.
+   *  Higher lod is coarser: the parent of (lod,tx,tz) is (lod+1, tx>>1, tz>>1). */
   ancestor(world: string, lod: number, tx: number, tz: number): { tile: HeightTile; u: number; v: number; s: number } | null {
-    let l = lod - 1, x = tx >> 1, z = tz >> 1;
+    let l = lod + 1, x = tx >> 1, z = tz >> 1;
     let u = (tx & 1) * 0.5, v = (tz & 1) * 0.5, s = 0.5;
-    while (l >= 0) {
+    while (l <= this.maxLod) {
       const t = this.peek(world, l, x, z);
-      if (t && t.state === 'ready') return { tile: t, u, v, s };
+      if (t && t.state === 'ready') { this.usedNow.add(t.key); return { tile: t, u, v, s }; }
       // Ascend one level: the child region shrinks into this tile's quadrant.
       u = (x & 1) * 0.5 + u * 0.5; v = (z & 1) * 0.5 + v * 0.5; s *= 0.5;
-      l--; x >>= 1; z >>= 1;
+      l++; x >>= 1; z >>= 1;
     }
     return null;
   }
@@ -102,6 +146,7 @@ export class HeightField {
       const tx = Math.floor(x / span), tz = Math.floor(z / span);
       const t = this.peek(world, lod, tx, tz);
       if (!t || t.state !== 'ready' || !t.small) continue;
+      this.usedNow.add(t.key);
       const u = ((x - tx * span) / span) * SMALL - 0.5;
       const v = ((z - tz * span) / span) * SMALL - 0.5;
       const x0 = Math.floor(u), y0 = Math.floor(v);
@@ -157,14 +202,35 @@ export class HeightField {
   private evict(): void {
     if (this.cache.size <= MAX_TILES) return;
     const candidates = [...this.cache.values()]
-      .filter(t => t.state !== 'loading')
+      .filter(t => t.state !== 'loading' && !this.usedNow.has(t.key) && !this.usedPrev.has(t.key))
       .sort((a, b) => a.lastUsed - b.lastUsed);
     let excess = this.cache.size - MAX_TILES;
     for (const t of candidates) {
       if (excess <= 0) break;
       this.dispose(t);
       this.cache.delete(t.key);
+      this.evictCount++;
       excess--;
+    }
+  }
+
+  loadingCount(): number {
+    let n = 0;
+    for (const t of this.cache.values()) if (t.state === 'loading') n++;
+    return n;
+  }
+
+  get cachedCount(): number { return this.cache.size; }
+
+  /** Roll the per-second rate window (called by the debug HUD). */
+  sampleRates(now: number): void {
+    const dt = now - this.statWindow;
+    if (dt >= 1000) {
+      this.evictedPerSec = Math.round(this.evictCount * 1000 / dt);
+      this.requestsPerSec = Math.round(this.reqCount * 1000 / dt);
+      this.evictCount = 0;
+      this.reqCount = 0;
+      this.statWindow = now;
     }
   }
 }

@@ -26,6 +26,12 @@ const REFRESH_FADE_MS = 420;
 const MAX_TILES = 340;
 const MAX_CONCURRENT = 10;
 const GRIDS = [16, 32, 64, 128, 256];
+/** Selection budget per frame, placeholders included; the far field coarsens to fit. */
+const FRAME_BUDGET = 160;
+const LOD_TINTS: [number, number, number][] = [
+  [1.00, 0.32, 0.30], [1.00, 0.62, 0.22], [0.98, 0.92, 0.30], [0.42, 0.88, 0.38],
+  [0.30, 0.82, 0.95], [0.42, 0.52, 1.00], [0.82, 0.46, 1.00]
+];
 
 const VERT = `#version 300 es
 in vec2 aPos;
@@ -42,10 +48,13 @@ const FRAG = `#version 300 es
 precision mediump float;
 uniform sampler2D uTex;
 uniform float uAlpha;
+uniform vec3 uTint;
+uniform float uTintOn;
 in vec2 vUv;
 out vec4 outColor;
 void main() {
   outColor = texture(uTex, vUv) * uAlpha;
+  outColor.rgb = mix(outColor.rgb, uTint * outColor.a, uTintOn);
 }`;
 
 // Manual bilinear on an R16UI height texture (integer textures can't filter).
@@ -83,6 +92,8 @@ uniform float uBlockSpan;
 uniform vec3 uSunDir;
 uniform vec3 uLight;
 uniform float uAmbient;
+uniform vec3 uTint;
+uniform float uTintOn;
 in vec2 vUv;
 out vec4 outColor;
 ${HGT_FN}
@@ -92,18 +103,21 @@ void main() {
   float diff = max(dot(n, uSunDir), 0.0);
   vec3 lit = base.rgb * (uAmbient + diff * uLight);
   outColor = vec4(lit * uAlpha, base.a * uAlpha);
+  outColor.rgb = mix(outColor.rgb, uTint * outColor.a, uTintOn);
 }`;
 
 const MESH_VERT = `#version 300 es
 in vec3 aGrid;
 uniform mat4 uVP;
 uniform vec4 uTile;
+uniform vec4 uTexRect;
 uniform float uMinY;
 uniform float uExag;
 uniform float uHasH;
 uniform float uFlat;
 uniform float uSkirt;
 out vec2 vUv;
+out vec2 vTexUv;
 out vec3 vWorld;
 out float vNoData;
 out float vSkirt;
@@ -115,6 +129,7 @@ void main() {
   y -= aGrid.z * uSkirt;
   vec3 w = vec3(uTile.x + uv.x * uTile.z, y, uTile.y + uv.y * uTile.w);
   vUv = uv;
+  vTexUv = uTexRect.xy + uv * uTexRect.zw;
   vWorld = w;
   vNoData = (uHasH > 0.5 && v < 0.5) ? 1.0 : 0.0;
   vSkirt = aGrid.z;
@@ -134,7 +149,10 @@ uniform float uAmbient;
 uniform vec3 uFog;
 uniform vec2 uFogRange;
 uniform vec3 uEye;
+uniform vec3 uTint;
+uniform float uTintOn;
 in vec2 vUv;
+in vec2 vTexUv;
 in vec3 vWorld;
 in float vNoData;
 in float vSkirt;
@@ -142,7 +160,7 @@ out vec4 outColor;
 ${HGT_FN}
 void main() {
   if (vNoData > 0.5) discard;
-  vec4 base = texture(uTex, vUv);
+  vec4 base = texture(uTex, vTexUv);
   if (base.a < 0.01) discard;
   vec3 n = uHasH > 0.5 ? heightNormal(vUv, uExag, uBlockSpan) : vec3(0.0, 1.0, 0.0);
   float diff = max(dot(n, uSunDir), 0.0);
@@ -153,6 +171,7 @@ void main() {
   float fog = smoothstep(uFogRange.x, uFogRange.y, dist);
   vec3 col = mix(lit, uFog * base.a, fog);
   outColor = vec4(col * uAlpha, base.a * uAlpha);
+  outColor.rgb = mix(outColor.rgb, uTint * outColor.a, uTintOn);
 }`;
 
 const SKY_VERT = `#version 300 es
@@ -205,6 +224,13 @@ interface Prog { p: WebGLProgram; u: Record<string, WebGLUniformLocation | null>
 interface Grid { vao: WebGLVertexArrayObject; count: number }
 interface HInfo { tile: HeightTile; u: number; v: number; s: number }
 
+export interface RenderStats {
+  wanted: number; drawn: number; loading: number; cached: number;
+  evictedPerSec: number; requestsPerSec: number;
+  hLoading: number; hCached: number; hEvictedPerSec: number; hRequestsPerSec: number;
+  frameMs: number; quality: number; lodHist: number[];
+}
+
 /**
  * WebGL2 tile renderer (canvas-2d fallback). Tiles crossfade in, a scaled parent
  * lod stands in until children arrive, and SSE-invalidated tiles crossfade from
@@ -224,10 +250,22 @@ export class TileRenderer {
   private quadVao: WebGLVertexArrayObject | null = null;
   private grids = new Map<number, Grid>();
   private cache = new Map<string, TileEntry>();
-  private queue: { world: string; lod: number; tx: number; tz: number; version: number; key: string }[] = [];
+  private queue: { world: string; lod: number; tx: number; tz: number; version: number; key: string; prio: number }[] = [];
   private active = 0;
   private versions = new Map<string, number>();
   private drawn = new Set<string>();
+  // Tiles touched this frame / last frame are never evicted (live-frame protection).
+  private usedNow = new Set<string>();
+  private usedPrev = new Set<string>();
+  private evictCount = 0;
+  private reqCount = 0;
+  private wantedCount = 0;
+  private statWindow = 0;
+  private lodHist: number[] = [];
+  evictedPerSec = 0;
+  requestsPerSec = 0;
+  /** ?debug=tiles: tint every drawn tile by the lod actually sampled. */
+  debugTint = false;
   private dpr = 1;
   private reduced = prefersReducedMotion();
   private loader: TileLoader;
@@ -303,12 +341,12 @@ export class TileRenderer {
   }
 
   private initGL(gl: WebGL2RenderingContext): void {
-    this.progPlain = this.compile(gl, VERT, FRAG, 'aPos', ['uRect', 'uRes', 'uAlpha', 'uTex']);
+    this.progPlain = this.compile(gl, VERT, FRAG, 'aPos', ['uRect', 'uRes', 'uAlpha', 'uTex', 'uTint', 'uTintOn']);
     this.progRelief = this.compile(gl, VERT, RELIEF_FRAG, 'aPos',
-      ['uRect', 'uRes', 'uAlpha', 'uTex', 'uHeight', 'uHRect', 'uHSize', 'uExag', 'uBlockSpan', 'uSunDir', 'uLight', 'uAmbient']);
+      ['uRect', 'uRes', 'uAlpha', 'uTex', 'uHeight', 'uHRect', 'uHSize', 'uExag', 'uBlockSpan', 'uSunDir', 'uLight', 'uAmbient', 'uTint', 'uTintOn']);
     this.progMesh = this.compile(gl, MESH_VERT, MESH_FRAG, 'aGrid',
-      ['uVP', 'uTile', 'uMinY', 'uExag', 'uHasH', 'uFlat', 'uSkirt', 'uTex', 'uHeight', 'uHRect', 'uHSize',
-       'uBlockSpan', 'uSunDir', 'uLight', 'uAmbient', 'uFog', 'uFogRange', 'uEye', 'uAlpha']);
+      ['uVP', 'uTile', 'uTexRect', 'uMinY', 'uExag', 'uHasH', 'uFlat', 'uSkirt', 'uTex', 'uHeight', 'uHRect', 'uHSize',
+       'uBlockSpan', 'uSunDir', 'uLight', 'uAmbient', 'uFog', 'uFogRange', 'uEye', 'uAlpha', 'uTint', 'uTintOn']);
     this.progSky = this.compile(gl, SKY_VERT, SKY_FRAG, 'aPos',
       ['uTop', 'uHorizon', 'uHorizonY', 'uSunPos', 'uSunColor', 'uNight', 'uTime', 'uAspect']);
 
@@ -423,9 +461,20 @@ export class TileRenderer {
     return `${world}/${lod}/${tx}/${tz}`;
   }
 
-  private request(world: string, lod: number, tx: number, tz: number, now: number): TileEntry | null {
+  /** Start a new frame: rotate the live-tile protection window. */
+  private beginFrame(): void {
+    const old = this.usedPrev;
+    this.usedPrev = this.usedNow;
+    this.usedNow = old;
+    this.usedNow.clear();
+    this.wantedCount = 0;
+  }
+
+  private request(world: string, lod: number, tx: number, tz: number, now: number, prio = 0): TileEntry | null {
     if (lod > this.maxLod || lod < 0) return null;
     const key = this.key(world, lod, tx, tz);
+    this.usedNow.add(key);
+    this.wantedCount++;
     let e = this.cache.get(key);
     if (e) { e.lastUsed = now; return e; }
     if (!this.inBounds(world, lod, tx, tz)) {
@@ -439,10 +488,32 @@ export class TileRenderer {
     this.cache.set(key, e);
     const version = this.versions.get(world) ?? 0;
     e.version = version;
-    this.queue.push({ world, lod, tx, tz, version, key });
+    this.queue.push({ world, lod, tx, tz, version, key, prio });
     this.tilePending++;
     this.pump();
     return e;
+  }
+
+  /** Drop queued/in-flight jobs for tiles this frame no longer wants. */
+  private cancelUnwanted(): void {
+    const keep = (k: string): boolean => this.usedNow.has(k) || this.usedPrev.has(k);
+    const dropped = new Set<string>();
+    if (this.queue.length) {
+      this.queue = this.queue.filter(j => {
+        if (keep(j.key)) return true;
+        dropped.add(j.key);
+        return false;
+      });
+    }
+    for (const [key, e] of this.cache) {
+      if (e.state !== 'loading' || keep(key)) continue;
+      if (dropped.has(key)) this.tilePending--;
+      // A refresh of a tile that still has an image keeps showing it; only never-ready
+      // entries are thrown away.
+      if (e.tex || e.img) { e.state = 'ready'; continue; }
+      this.disposeEntry(e);
+      this.cache.delete(key);
+    }
   }
 
   private blankEntry(key: string, world: string, lod: number, tx: number, tz: number, now: number): TileEntry {
@@ -454,8 +525,14 @@ export class TileRenderer {
 
   private pump(): void {
     while (this.active < MAX_CONCURRENT && this.queue.length > 0) {
-      const job = this.queue.shift()!;
+      // Near-first: pick the lowest-priority-value job (distance to camera).
+      let bi = 0;
+      for (let i = 1; i < this.queue.length; i++) {
+        if (this.queue[i].prio < this.queue[bi].prio) bi = i;
+      }
+      const job = this.queue.splice(bi, 1)[0];
       this.active++;
+      this.reqCount++;
       this.loader(job.world, job.lod, job.tx, job.tz, job.version)
         .then(img => this.arrive(job.key, img, job.version))
         .catch(() => this.arrive(job.key, null, job.version))
@@ -521,7 +598,7 @@ export class TileRenderer {
       e.state = 'loading';
       e.version = version;
       e.lastUsed = now;
-      this.queue.push({ world, lod, tx, tz, version, key });
+      this.queue.push({ world, lod, tx, tz, version, key, prio: 0 });
       this.tilePending++;
     }
     this.pump();
@@ -549,11 +626,84 @@ export class TileRenderer {
     return clamp((now - e.born) / dur, 0, 1);
   }
 
+  /** ?debug=tiles: flat lod colour so placeholders are distinguishable in screenshots. */
+  private setTint(prog: Prog, lod: number): void {
+    const gl = this.gl!;
+    if (!this.debugTint) { gl.uniform1f(prog.u.uTintOn, 0); return; }
+    const c = LOD_TINTS[lod] ?? LOD_TINTS[LOD_TINTS.length - 1];
+    gl.uniform3f(prog.u.uTint, c[0], c[1], c[2]);
+    gl.uniform1f(prog.u.uTintOn, 1);
+  }
+
+  /** Nearest ready colour ancestor with the UV quadrant transform to reach the child. */
+  private ancestorColor(world: string, lod: number, tx: number, tz: number): { e: TileEntry; u: number; v: number; s: number } | null {
+    let l = lod + 1, x = tx >> 1, z = tz >> 1;
+    let u = (tx & 1) * 0.5, v = (tz & 1) * 0.5, s = 0.5;
+    while (l <= this.maxLod) {
+      const e = this.cache.get(this.key(world, l, x, z));
+      if (e && e.state === 'ready' && e.tex) { this.usedNow.add(e.key); return { e, u, v, s }; }
+      u = (x & 1) * 0.5 + u * 0.5; v = (z & 1) * 0.5 + v * 0.5; s *= 0.5;
+      l++; x >>= 1; z >>= 1;
+    }
+    return null;
+  }
+
   render(cam: Camera, now: number): void {
     if (!this.currentWorld) return;
+    if (this.lastRender) {
+      const dt = now - this.lastRender;
+      if (dt > 0 && dt < 200) this.ema = this.ema * 0.9 + dt * 0.1;
+    }
+    this.lastRender = now;
+    this.heights?.beginFrame();
+    this.beginFrame();
+    if (this.lodHist.length !== this.maxLod + 1) this.lodHist = new Array(this.maxLod + 1).fill(0);
+    else this.lodHist.fill(0);
     if (this.gl && cam.mode3d) this.render3D(cam, now);
     else this.render2D(cam, now);
+    this.cancelUnwanted();
+    this.heights?.cancelUnwanted();
     this.evict();
+    this.sampleRates(now);
+    this.heights?.sampleRates(now);
+  }
+
+  /** Per-second eviction/request rates for the debug HUD. */
+  private sampleRates(now: number): void {
+    const dt = now - this.statWindow;
+    if (dt >= 1000) {
+      this.evictedPerSec = Math.round(this.evictCount * 1000 / dt);
+      this.requestsPerSec = Math.round(this.reqCount * 1000 / dt);
+      this.evictCount = 0;
+      this.reqCount = 0;
+      this.statWindow = now;
+    }
+  }
+
+  private loadingCount(): number {
+    let n = 0;
+    for (const e of this.cache.values()) if (e.state === 'loading') n++;
+    return n;
+  }
+
+  /** Snapshot for the ?debug HUD. */
+  debugStats(): RenderStats {
+    const hf = this.heights;
+    return {
+      wanted: this.wantedCount,
+      drawn: this.drawn.size,
+      loading: this.loadingCount(),
+      cached: this.cache.size,
+      evictedPerSec: this.evictedPerSec,
+      requestsPerSec: this.requestsPerSec,
+      hLoading: hf?.loadingCount() ?? 0,
+      hCached: hf?.cachedCount ?? 0,
+      hEvictedPerSec: hf?.evictedPerSec ?? 0,
+      hRequestsPerSec: hf?.requestsPerSec ?? 0,
+      frameMs: this.ema,
+      quality: this.qualityPct,
+      lodHist: this.lodHist.slice()
+    };
   }
 
   // ---------- 2D ----------
@@ -584,7 +734,8 @@ export class TileRenderer {
       const tz0 = Math.floor(minZ / size), tz1 = Math.floor(maxZ / size);
       for (let tz = tz0; tz <= tz1; tz++) {
         for (let tx = tx0; tx <= tx1; tx++) {
-          const e = this.request(world, L, tx, tz, now);
+          const prio = Math.hypot((tx + 0.5) * size - cam.cx, (tz + 0.5) * size - cam.cz);
+          const e = this.request(world, L, tx, tz, now, prio);
           if (!e || e.state === 'missing' || e.state !== 'ready') continue;
           const sx = (tx * size - cam.cx) * s + cam.width / 2;
           const sy = (tz * size - cam.cz) * s + cam.height / 2;
@@ -604,6 +755,7 @@ export class TileRenderer {
             this.drawTile(e.tex, e.img, sx, sy, sw, sh, a, s, L, hInfo);
           }
           this.drawn.add(e.key);
+          this.lodHist[L]++;
         }
       }
     }
@@ -639,6 +791,7 @@ export class TileRenderer {
       gl.uniform4f(prog.u.uRect, sx * d, sy * d, sw * d, sh * d);
       gl.uniform2f(prog.u.uRes, this.canvas.width, this.canvas.height);
       gl.uniform1f(prog.u.uAlpha, alpha);
+      this.setTint(prog, lod);
       if (relief && hInfo) {
         const ht = this.heights!.upload(hInfo.tile);
         if (ht) {
@@ -671,12 +824,7 @@ export class TileRenderer {
     const world = this.currentWorld!;
     const hf = this.heights;
 
-    // Adaptive mesh density from a frame-time EMA.
-    if (this.lastRender) {
-      const dt = now - this.lastRender;
-      if (dt > 0 && dt < 200) this.ema = this.ema * 0.9 + dt * 0.1;
-    }
-    this.lastRender = now;
+    // Adaptive mesh density from the frame-time EMA (updated in render()).
     if (this.qualityMode === 'high') this.q = 1;
     else if (this.qualityMode === 'low') this.q = 0.5;
     else {
@@ -745,13 +893,10 @@ export class TileRenderer {
     const lodFor = (dist: number): number =>
       clamp(Math.round(Math.log2(Math.max(dist, 1) / focal)), 0, this.maxLod);
     const Lmax = Math.min(this.maxLod, ideal + 4);
-    interface Sel { tx: number; tz: number; D: number; want: number }
-    const byLod: Sel[][] = [];
-    const all: { L: number; tx: number; tz: number; D: number }[] = [];
+    interface Sel { L: number; tx: number; tz: number; D: number; want: number }
+    const cands: Sel[] = [];
     for (let L = Lmax; L >= 0; L--) {
       const size = this.tileSize * (1 << L);
-      const list: Sel[] = [];
-      byLod[L] = list;
       const tx0 = Math.floor(gb.minX / size), tx1 = Math.floor(gb.maxX / size);
       const tz0 = Math.floor(gb.minZ / size), tz1 = Math.floor(gb.maxZ / size);
       for (let tz = tz0; tz <= tz1; tz++) {
@@ -761,36 +906,70 @@ export class TileRenderer {
           if (D - size * 0.75 > fogFar) continue;
           const want = lodFor(D);
           if (L < want) continue; // finer than this distance warrants
-          list.push({ tx, tz, D, want });
-          all.push({ L, tx, tz, D });
+          cands.push({ L, tx, tz, D, want });
         }
       }
     }
-    // Request near-first so the centre resolves before the horizon.
-    all.sort((a, b) => a.D - b.D);
-    for (const t of all) {
-      this.request(world, t.L, t.tx, t.tz, now);
-      hf?.request(world, t.L, t.tx, t.tz, now);
+
+    // Budget the frame: past nearR the far field is pushed to coarser lods, so a tall
+    // viewport never asks for more tiles than the caches can hold. Near field is exempt.
+    let nearR = fogFar;
+    const floorLod = (D: number): number =>
+      D <= nearR ? 0 : clamp(Math.ceil(Math.log2(D / nearR)), 0, Lmax);
+    for (let pass = 0; pass < 12 && nearR > focal; pass++) {
+      let n = 0;
+      for (const c of cands) if (c.L >= floorLod(c.D)) n++;
+      if (n <= FRAME_BUDGET) break;
+      nearR *= 0.65;
+    }
+    const byLod: Sel[][] = [];
+    for (let L = Lmax; L >= 0; L--) byLod[L] = [];
+    const selected = new Set<string>();
+    for (const c of cands) {
+      if (c.L < floorLod(c.D)) continue;
+      byLod[c.L].push(c);
+      selected.add(this.key(world, c.L, c.tx, c.tz));
+    }
+
+    // Request near-first so the foreground resolves before the horizon.
+    cands.sort((a, b) => a.D - b.D);
+    for (const t of cands) {
+      if (t.L < floorLod(t.D)) continue;
+      this.request(world, t.L, t.tx, t.tz, now, t.D);
+      hf?.request(world, t.L, t.tx, t.tz, now, t.D);
     }
 
     this.drawn.clear();
     for (let L = Lmax; L >= 0; L--) {
       const size = this.tileSize * (1 << L);
       for (const t of byLod[L]) {
-        const e = this.cache.get(this.key(world, L, t.tx, t.tz));
-        if (!e || e.state !== 'ready' || !e.tex) continue;
-        // Coarser-than-wanted tiles are placeholders: stand down only when all
-        // four children are faded in AND will actually be drawn at their distance.
-        if (L > t.want && this.childrenCover(world, L, t.tx, t.tz, now, eye, lodFor)) continue;
+        const own = this.cache.get(this.key(world, L, t.tx, t.tz));
+        let e: TileEntry | null = null;
+        let tu = 0, tv = 0, ts = 1;
+        if (own && own.state === 'ready' && own.tex) {
+          // Coarser-than-wanted tiles are placeholders: stand down only when all four
+          // children are selected this frame, faded in, and warranted at their distance.
+          if (L > t.want && this.childrenCover(world, L, t.tx, t.tz, now, eye, lodFor, selected)) continue;
+          e = own;
+        } else if (!own || own.state !== 'missing') {
+          // Never leave a hole: borrow the nearest ready ancestor's quadrant. Skip it
+          // when that ancestor is itself selected, since it already covers this area.
+          const anc = this.ancestorColor(world, L, t.tx, t.tz);
+          if (anc && !selected.has(anc.e.key)) { e = anc.e; tu = anc.u; tv = anc.v; ts = anc.s; }
+        }
+        if (!e || !e.tex) continue;
+        const srcLod = e.lod;
         const a = this.alpha(e, now, FADE_MS);
         const hInfo = hf ? this.heightFor(world, L, t.tx, t.tz, now) : null;
         const px = size * focal / Math.max(t.D, size * 0.25);
         const n = this.pickGrid(px / 6 * this.q);
         const grid = this.grid(n);
         gl.uniform4f(mesh.u.uTile, t.tx * size, t.tz * size, size, size);
+        gl.uniform4f(mesh.u.uTexRect, tu, tv, ts, ts);
         gl.uniform1f(mesh.u.uBlockSpan, Math.pow(2, L));
         gl.uniform1f(mesh.u.uFlat, cam.groundY((t.tx + 0.5) * size, (t.tz + 0.5) * size));
         this.bindHeight(mesh, hInfo);
+        this.setTint(mesh, srcLod);
         gl.bindVertexArray(grid.vao);
         gl.activeTexture(gl.TEXTURE0);
         if (e.prevTex) {
@@ -809,6 +988,7 @@ export class TileRenderer {
         gl.drawElements(gl.TRIANGLES, grid.count, gl.UNSIGNED_INT, 0);
         gl.disable(gl.POLYGON_OFFSET_FILL);
         this.drawn.add(e.key);
+        this.lodHist[srcLod]++;
       }
     }
     gl.depthMask(false);
@@ -835,17 +1015,19 @@ export class TileRenderer {
     return GRIDS[GRIDS.length - 1];
   }
 
-  /** Coarse placeholder stands down once all four finer children are fully faded
-   *  in and each child's distance actually warrants drawing it at lod-1. */
+  /** Coarse placeholder stands down once all four finer children are selected this
+   *  frame, fully faded in, and each child's distance warrants drawing it at lod-1. */
   private childrenCover(
     world: string, lod: number, tx: number, tz: number, now: number,
-    eye: [number, number, number], lodFor: (dist: number) => number
+    eye: [number, number, number], lodFor: (dist: number) => number, selected: Set<string>
   ): boolean {
     const size = this.tileSize * (1 << (lod - 1));
     for (let dz = 0; dz < 2; dz++) {
       for (let dx = 0; dx < 2; dx++) {
         const cx = tx * 2 + dx, cz = tz * 2 + dz;
-        const c = this.cache.get(this.key(world, lod - 1, cx, cz));
+        const key = this.key(world, lod - 1, cx, cz);
+        if (!selected.has(key)) return false;
+        const c = this.cache.get(key);
         if (!c || c.state !== 'ready' || this.alpha(c, now, FADE_MS) < 1) return false;
         const D = Math.hypot((cx + 0.5) * size - eye[0], (cz + 0.5) * size - eye[2]);
         if (lodFor(D) > lod - 1) return false;
@@ -858,7 +1040,7 @@ export class TileRenderer {
     if (this.cache.size <= MAX_TILES) return;
     const candidates: TileEntry[] = [];
     for (const e of this.cache.values()) {
-      if (!this.drawn.has(e.key) && e.state !== 'loading') candidates.push(e);
+      if (e.state !== 'loading' && !this.usedNow.has(e.key) && !this.usedPrev.has(e.key)) candidates.push(e);
     }
     candidates.sort((a, b) => a.lastUsed - b.lastUsed);
     let excess = this.cache.size - MAX_TILES;
@@ -866,6 +1048,7 @@ export class TileRenderer {
       if (excess <= 0) break;
       this.disposeEntry(e);
       this.cache.delete(e.key);
+      this.evictCount++;
       excess--;
     }
   }
