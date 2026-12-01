@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.1.2] - 2026-12-01
+
+Editor update. **Most people only need `VibeMAP-0.1.2.jar`**: replace the old jar in `plugins/`
+and restart. The separate `vibemap-0.1.2-*` binaries are optional, for rendering without a server.
+
+### Editor
+- Move the map while editing: dragging pans, clicking places a point or corner, and an open
+  drawing survives panning. In select mode only an already-selected shape moves when dragged, so
+  big areas no longer block panning. The ruler works the same way.
+- Big, high-contrast corner handles and "+" edge handles, with a grab cursor and hover highlight.
+- Click the first corner to close an area (or the last point again to end a line).
+- Hold Shift to lock segments to 45° steps while drawing or dragging a corner.
+- Arrow keys nudge the selected shape (Shift: 10 blocks); Ctrl+D duplicates it.
+- Shapes land on whole blocks when snapped to an edge or moved.
+- A context hint shows what clicks and keys do right now.
+
+### Fixed
+- Selecting a shape put the cursor in its name field, so Delete, arrows and Ctrl+Z went to that
+  field instead of the shape.
+- Mouse hover never reached the editor: the drawing preview didn't follow the cursor, and
+  hovering a corner to delete it couldn't work.
+
 ## [0.1.1] - 2026-12-01
 
 Bug fixes. **Most people only need `VibeMAP-0.1.1.jar`**: replace the old jar in `plugins/` and
