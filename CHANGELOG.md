@@ -4,6 +4,11 @@
 
 First public release.
 
+**Most people only need `VibeMAP-0.1.0.jar`.** Drop it in `plugins/` and restart: both native
+daemons (Windows and Linux x86_64) are inside the jar, and the plugin starts the right one. The
+separate `vibemap-0.1.0-*` binaries are optional, for rendering a world without a server
+(`vibemap render <world> --out <dir>`, then `vibemap serve --out <dir>`).
+
 ### Rendering
 - Native Rust daemon renders Paper/Purpur 26.x region files directly: texture-realistic colours,
   biome tints and blending, water depth, vanilla-style height shading.

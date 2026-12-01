@@ -106,12 +106,17 @@ or a CDN. Works on phones too.
 ## Quick install
 
 1. Download the latest `VibeMAP-*.jar` from the
-   [releases](https://github.com/bladestech/VibeMAP/releases/latest).
+   [releases](https://github.com/bladestech/VibeMAP/releases/latest). **The jar is all you need:**
+   both native daemons are inside it and the plugin starts the right one for you.
 2. Put it in your server's `plugins` folder and start the server.
 3. Open `http://<your-server>:8100/`. The map renders in the background and fills in live.
 
 Settings (bind address, port, worlds, zoom levels, tile format, public URL) are in
 `plugins/VibeMAP/config.yml`.
+
+The separate `vibemap-*-linux-x86_64` and `vibemap-*-windows-x86_64.exe` downloads are optional:
+the same program on its own, for rendering a world without a server
+(`vibemap render <world> --out <dir>`, then `vibemap serve --out <dir>` or any static host).
 
 ## Minecraft versions
 
