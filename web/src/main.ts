@@ -44,7 +44,7 @@ app.appendChild(map);
 const navbar = el('header', 'navbar glass');
 navbar.innerHTML = `
   <div class="brand">
-    <div class="brand-mark">${iconSvg('mountain', 18)}</div>
+    <img class="brand-mark" src="logo-256.png" alt="" width="30" height="30" decoding="async" />
     <div>
       <div class="brand-name">Vibe<em>MAP</em></div>
       <div class="brand-tag">LIVE WORLD ATLAS</div>
@@ -107,7 +107,7 @@ initToasts(toastRoot);
 const splash = el('div', 'splash');
 splash.innerHTML = `
   <div class="splash-card">
-    <div class="splash-mark">${iconSvg('mountain', 36)}</div>
+    <img class="splash-mark" src="logo-256.png" alt="" width="72" height="72" />
     <div class="splash-name">Vibe<em>MAP</em></div>
     <div class="splash-bar"><i></i></div>
     <div class="splash-hint">SUMMONING TERRAIN…</div>

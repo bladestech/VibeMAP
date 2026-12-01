@@ -203,12 +203,10 @@ body {
 }
 .brand { display: flex; align-items: center; gap: 9px; padding: 0 6px; user-select: none; }
 .brand-mark {
-  width: 30px; height: 30px; border-radius: 8px; position: relative; flex: none;
-  background: linear-gradient(135deg, var(--grass) 0%, var(--grass-deep) 55%, #1c6b30 100%);
-  box-shadow: 0 2px 10px var(--glow), inset 0 1px 0 rgba(255, 255, 255, 0.35);
-  display: grid; place-items: center;
+  /* The logo carries its own rounded square and background. */
+  width: 30px; height: 30px; border-radius: 7px; position: relative; flex: none; display: block;
+  box-shadow: 0 2px 10px var(--glow);
 }
-.brand-mark svg { width: 18px; height: 18px; }
 .brand-name { font: 800 15px/1 var(--font); letter-spacing: 0.04em; }
 .brand-name em { font-style: normal; color: var(--grass); }
 .brand-tag { font: 500 10px/1 var(--font); color: var(--text-faint); letter-spacing: 0.08em; margin-top: 3px; }
@@ -686,13 +684,10 @@ mark { background: var(--active); color: var(--grass); border-radius: 3px; paddi
 .splash.done { opacity: 0; pointer-events: none; }
 .splash-card { display: flex; flex-direction: column; align-items: center; gap: 16px; }
 .splash-mark {
-  width: 64px; height: 64px; border-radius: 18px;
-  background: linear-gradient(135deg, var(--grass) 0%, var(--grass-deep) 55%, #1c6b30 100%);
+  width: 72px; height: 72px; border-radius: 17px; display: block;
   box-shadow: 0 8px 40px var(--glow);
-  display: grid; place-items: center;
   animation: splash-bob 1.6s ease-in-out infinite;
 }
-.splash-mark svg { width: 36px; height: 36px; }
 @keyframes splash-bob { 50% { transform: translateY(-6px) scale(1.03); } }
 .splash-name { font: 800 20px var(--font); letter-spacing: 0.05em; }
 .splash-name em { font-style: normal; color: var(--grass); }

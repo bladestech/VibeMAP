@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/brand/logo-256.png" alt="VibeMAP logo" width="128" height="128"></p>
+
 # VibeMAP
 
 A fast, top-down live web map for **Paper / Purpur 26.x** Minecraft servers, in the spirit of
