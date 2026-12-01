@@ -1,75 +1,141 @@
-<p align="center"><img src="docs/brand/logo-256.png" alt="VibeMAP logo" width="128" height="128"></p>
+<div align="center">
+
+<img width="160" height="160" alt="VibeMAP" src="docs/brand/logo-256.png" />
 
 # VibeMAP
 
-A fast, top-down live web map for **Paper / Purpur 26.x** Minecraft servers, in the spirit of
-squaremap. A small Java plugin feeds a native Rust daemon that renders straight from the region
-files, outside the server process, and serves the map itself.
+**A fast, live, top-down web map for Minecraft servers. Openly vibecoded.**
 
-**Roughly 10× faster than squaremap** on a full render: a 148,000-chunk world takes 2.2 s instead of
-about 21 s on a Ryzen 5 5600 ([method and numbers](bench/RESULTS.md)).
+[![Release](https://img.shields.io/github/v/release/bladestech/VibeMAP?include_prereleases&label=release&color=1c8c32&logo=github&style=for-the-badge&labelColor=1f2328)](https://github.com/bladestech/VibeMAP/releases)
+[![Minecraft](https://img.shields.io/badge/Minecraft-26.1%2B-1c8c32?style=for-the-badge&labelColor=1f2328&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgc2hhcGUtcmVuZGVyaW5nPSJjcmlzcEVkZ2VzIj48cmVjdCB3aWR0aD0iMTYiIGhlaWdodD0iMTYiIGZpbGw9IiM4YTVhM2IiLz48cmVjdCB3aWR0aD0iMTYiIGhlaWdodD0iNSIgZmlsbD0iIzZhYWEzYSIvPjxyZWN0IHg9IjIiIHk9IjUiIHdpZHRoPSIyIiBoZWlnaHQ9IjIiIGZpbGw9IiM2YWFhM2EiLz48cmVjdCB4PSI3IiB5PSI1IiB3aWR0aD0iMiIgaGVpZ2h0PSIzIiBmaWxsPSIjNmFhYTNhIi8+PHJlY3QgeD0iMTIiIHk9IjUiIHdpZHRoPSIyIiBoZWlnaHQ9IjIiIGZpbGw9IiM2YWFhM2EiLz48cmVjdCB4PSI0IiB5PSIxMCIgd2lkdGg9IjIiIGhlaWdodD0iMiIgZmlsbD0iIzZiNDMyOSIvPjxyZWN0IHg9IjEwIiB5PSIxMiIgd2lkdGg9IjIiIGhlaWdodD0iMiIgZmlsbD0iIzZiNDMyOSIvPjxyZWN0IHg9IjEyIiB5PSI4IiB3aWR0aD0iMSIgaGVpZ2h0PSIxIiBmaWxsPSIjYTc3NzRmIi8+PHJlY3QgeD0iMiIgeT0iMTMiIHdpZHRoPSIxIiBoZWlnaHQ9IjEiIGZpbGw9IiNhNzc3NGYiLz48L3N2Zz4=)](#minecraft-versions)
+[![Java](https://img.shields.io/badge/Java-25-1c8c32?logo=openjdk&style=for-the-badge&labelColor=1f2328)](#minecraft-versions)
+[![Rust](https://img.shields.io/badge/Rust-daemon-1c8c32?logo=rust&style=for-the-badge&labelColor=1f2328)](ARCHITECTURE.md)
+[![Build](https://img.shields.io/github/actions/workflow/status/bladestech/VibeMAP/ci.yml?branch=main&label=build&logo=githubactions&style=for-the-badge&labelColor=1f2328)](https://github.com/bladestech/VibeMAP/actions/workflows/ci.yml)
+[![License](https://img.shields.io/github/license/bladestech/VibeMAP?color=1c8c32&logo=opensourceinitiative&style=for-the-badge&labelColor=1f2328)](LICENSE)
 
-## Honesty notice: this project is vibecoded
+[![Download](https://img.shields.io/badge/Download-2ea043?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTcgMWgydjdsMi41LTIuNSAxLjQgMS40TDggMTEuOCAzLjEgNi45bDEuNC0xLjRMNyA4eiIvPjxwYXRoIGZpbGw9IiNmZmYiIGQ9Ik0yIDEyaDJ2MS41aDhWMTJoMnYzLjVIMnoiLz48L3N2Zz4=)](https://github.com/bladestech/VibeMAP/releases/latest)
+[![Getting started](https://img.shields.io/badge/Getting%20started-2ea043?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTQgMmwxMCA2LTEwIDZ6Ii8+PC9zdmc+)](#quick-install)
+[![Docs](https://img.shields.io/badge/Docs-2ea043?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHBhdGggZmlsbD0iI2ZmZiIgZmlsbC1ydWxlPSJldmVub2RkIiBkPSJNMyAxaDdsNCA0djEwSDN6TTkuNSAxLjhWNS41aDMuN3pNNSA3LjVoNnYxLjNINXpNNSAxMGg2djEuM0g1ek01IDEyLjVoNHYxLjNINXoiLz48L3N2Zz4=)](#documentation)
+[![Changelog](https://img.shields.io/badge/Changelog-2ea043?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHJlY3QgZmlsbD0iI2ZmZiIgeD0iMS41IiB5PSIyLjUiIHdpZHRoPSIyIiBoZWlnaHQ9IjIiIHJ4PSIuNSIvPjxyZWN0IGZpbGw9IiNmZmYiIHg9IjUiIHk9IjIuNSIgd2lkdGg9IjkuNSIgaGVpZ2h0PSIyIiByeD0iLjUiLz48cmVjdCBmaWxsPSIjZmZmIiB4PSIxLjUiIHk9IjciIHdpZHRoPSIyIiBoZWlnaHQ9IjIiIHJ4PSIuNSIvPjxyZWN0IGZpbGw9IiNmZmYiIHg9IjUiIHk9IjciIHdpZHRoPSI5LjUiIGhlaWdodD0iMiIgcng9Ii41Ii8+PHJlY3QgZmlsbD0iI2ZmZiIgeD0iMS41IiB5PSIxMS41IiB3aWR0aD0iMiIgaGVpZ2h0PSIyIiByeD0iLjUiLz48cmVjdCBmaWxsPSIjZmZmIiB4PSI1IiB5PSIxMS41IiB3aWR0aD0iNyIgaGVpZ2h0PSIyIiByeD0iLjUiLz48L3N2Zz4=)](CHANGELOG.md)
 
-VibeMAP was built mostly by AI:
-- **Architecture, interfaces, review, integration and benchmarks:** Claude Opus
-- **Most module implementations:** Claude Haiku subagents, working in parallel against fixed specs and tests
-- **Web UI design and implementation:** Qwen4-Max via qoder-cli (the briefs are in [docs/ui-briefs](docs/ui-briefs))
+</div>
 
-A human steers it. Read the code before trusting it, and open an issue when it's wrong.
+VibeMAP is a live web map for Paper and its forks, such as Purpur, in the spirit of squaremap.
+A small Java plugin feeds a native Rust daemon that renders straight from the region files,
+outside the server process, and serves the map itself: texture-realistic colours, live players,
+a 3D terrain view and an admin map editor.
+
+It is fast. A full render of a 148,000-chunk world takes **2.2 seconds instead of about 21** with
+squaremap on the same machine. The method and numbers are in [bench/RESULTS.md](bench/RESULTS.md).
+
+> [!IMPORTANT]
+> **VibeMAP is vibecoded, and says so.** Claude Opus designed, reviewed, integrated and
+> benchmarked it; Claude Haiku subagents wrote most modules against fixed specs and tests; Qwen4-Max
+> designed and built the web UI (its briefs are in [docs/ui-briefs](docs/ui-briefs)). A human
+> steers it. Read the code before trusting it, and open an issue when it's wrong.
 
 ## Features
 
-- **Texture-realistic colours** with biome tints, water depth, vanilla-style height shading and
-  biome blending
-- **Incremental rendering**: only chunks whose timestamps changed are re-rendered; a 7-level zoom
-  pyramid is rebuilt in memory
-- **3D terrain mode**: switch to 3D and the camera swings in and slowly orbits; grab the map to
-  take over. Live sun position synced to server time, adjustable height and atmosphere
-- **2D relief hillshade** from the same height tiles
-- **Live updates** over Server-Sent Events: player positions, changed tiles (crossfaded in),
-  markers and widgets
-- **Admin map editor**: `/vibemap editor` sends an admin a one-time login link. Admins create
-  nested layers of their own (countries, islands, cities, alliances, anything) and draw areas,
-  lines, circles and rectangles with snapping, or place custom markers
-- **Search** (players, places, layers, coordinates), **measure**, **minimap** and personal
-  **waypoints** with share links
-- **Module API** for other plugins: layers with nested categories, markers, areas, lines, circles,
-  and live **widgets** (clock, weather, custom panels)
-- One native binary with a built-in web server, or static files for nginx or a CDN
-- Standalone CLI: `vibemap render <world> --out <dir>` without a server
+<table>
+<tr>
+<td width="50%" valign="top">
 
-## Requirements
+**🗺️ A map that looks like the game**<br>
+Texture-realistic block colours with biome tints and blending, water depth and vanilla-style
+height shading. No flat palette.
 
-- Paper or Purpur **26.1+**, Java 25
-- Windows x86_64 or Linux x86_64 (the Linux binary is static musl). No ARM builds yet.
+</td>
+<td width="50%" valign="top">
 
-## Install
+**⚡ Absurdly fast rendering**<br>
+Region files are read directly by a native daemon. Only changed chunks re-render, and the
+7-level zoom pyramid is rebuilt in memory.
 
-1. Download `VibeMAP-<version>.jar` from the [releases](https://github.com/bladestech/VibeMAP/releases)
-   and put it in `plugins/`. Both native daemons are inside the jar.
-2. Start the server. The map is at `http://<server>:8100/` and renders in the background.
-3. Edit `plugins/VibeMAP/config.yml` (bind address, port, worlds, max zoom level, tile format,
-   public URL) and restart.
+</td>
+</tr>
+<tr>
+<td valign="top">
 
-### Commands and permissions
+**🏔️ 3D terrain**<br>
+Switch to 3D and the camera swings in and slowly orbits; grab the map to take over. The sun
+follows server time. A 2D relief hillshade uses the same height data.
+
+</td>
+<td valign="top">
+
+**🟢 Live**<br>
+Players move smoothly, changed tiles crossfade in, and markers and widgets update instantly over
+Server-Sent Events.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**✏️ Admin map editor**<br>
+`/vibemap editor` sends a one-time login link. Admins build their own nested layers
+(countries, islands, cities, alliances, anything) and draw areas, lines and markers with snapping.
+
+</td>
+<td valign="top">
+
+**🔎 Search, measure and waypoints**<br>
+Find players, places, layers or coordinates, measure distances and areas, keep personal
+waypoints and share links to any view.
+
+</td>
+</tr>
+<tr>
+<td valign="top">
+
+**🧩 A module API**<br>
+Other plugins draw layers with nested categories, markers, areas, lines and circles, plus live
+widgets such as a clock, weather or custom panels.
+
+</td>
+<td valign="top">
+
+**📦 Easy to host**<br>
+One jar with both native daemons inside and a built-in web server, or static files for nginx
+or a CDN. Works on phones too.
+
+</td>
+</tr>
+</table>
+
+## Quick install
+
+1. Download the latest `VibeMAP-*.jar` from the
+   [releases](https://github.com/bladestech/VibeMAP/releases/latest).
+2. Put it in your server's `plugins` folder and start the server.
+3. Open `http://<your-server>:8100/`. The map renders in the background and fills in live.
+
+Settings (bind address, port, worlds, zoom levels, tile format, public URL) are in
+`plugins/VibeMAP/config.yml`.
+
+## Minecraft versions
+
+| Minecraft | Java | Server | Platforms |
+| --- | --- | --- | --- |
+| **26.1 and newer** | 25 | Paper, Purpur | Windows x86_64, Linux x86_64 |
+
+ARM servers aren't supported yet.
+
+## Commands and permissions
 
 | Command | Permission (default: op) |
-|---|---|
+| --- | --- |
 | `/vibemap render <world> [radius]`, `status`, `pause`, `resume`, `reload` | `vibemap.admin` |
 | `/vibemap editor`: get a one-time editor login link | `vibemap.editor` |
 
 Players with `vibemap.hidden` never appear on the live map.
 
-### Running it on a public server
+## Running it on a public server
 
-- Put the map behind a reverse proxy with **HTTPS** (nginx, Caddy) if anyone uses the editor:
-  editor sessions are bearer tokens and plain HTTP exposes them. Set `web.public-url` to the
-  public address so editor links point at it.
-- For very large audiences, use `web.mode: static` (or `both`) and let nginx or a CDN serve the
-  tiles.
-- Faster renders: `region-file-compression=lz4` in Paper's `server.properties` makes chunk
-  decompression several times cheaper (at the cost of bigger region files).
+- Put the map behind a reverse proxy with **HTTPS** (nginx, Caddy) if anyone uses the editor, and
+  set `web.public-url` so editor links point at it. See [SECURITY.md](SECURITY.md).
+- For big audiences, set `web.mode: static` (or `both`) and serve the files from nginx or a CDN.
+- `region-file-compression=lz4` in Paper's `server.properties` makes renders faster still.
 
 ## For plugin developers
 
@@ -79,25 +145,37 @@ MapLayer towns = api.layer("towns").label("Towns").world("world").update();
 towns.point("spawn", 0, 0).label("Spawn").tooltip("The hub").update();
 ```
 
-Everything a plugin creates is removed when it disables. See the `dev.vibemap.api` package for
+Everything a plugin creates is removed when it disables. The `dev.vibemap.api` package has
 layers, categories, shapes and widgets.
 
-## Building from source
+## Documentation
 
-```sh
+| Using it | How it works |
+| --- | --- |
+| [Quick install](#quick-install) | [Architecture](ARCHITECTURE.md) |
+| [Commands and permissions](#commands-and-permissions) | [Admin editor](docs/EDITOR.md) |
+| [Public servers](#running-it-on-a-public-server) and [security](SECURITY.md) | [3D terrain](docs/TERRAIN3D.md) |
+| [Changelog](CHANGELOG.md) | [Benchmarks](bench/RESULTS.md) |
+
+<details>
+<summary><b>Building from source</b></summary>
+
+<br>
+
+You need Rust (stable), Node.js 24 and Java 25.
+
+```shell
 cd web && npm ci && npm run build && cd ..   # the UI is embedded in the binary
 cargo build --release -p vibemap              # target/release/vibemap
 cd plugin && ./gradlew build                  # put natives in plugin/natives/<os>-x86_64/ first
 ```
 
-The web UI can be developed against a mock world: `cd web && npm run dev`.
+The standalone CLI renders without a server: `vibemap render <world> --out <dir>`, then
+`vibemap serve --out <dir>`. The web UI can be developed against a mock world with
+`cd web && npm run dev`.
 
-## Docs
-
-- [ARCHITECTURE.md](ARCHITECTURE.md): crates, protocol, plugin, performance principles
-- [docs/EDITOR.md](docs/EDITOR.md) and [docs/TERRAIN3D.md](docs/TERRAIN3D.md)
-- [CHANGELOG.md](CHANGELOG.md), [SECURITY.md](SECURITY.md)
+</details>
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+VibeMAP is released under the [MIT License](LICENSE). Copyright (c) 2026 VibeMAP contributors.
