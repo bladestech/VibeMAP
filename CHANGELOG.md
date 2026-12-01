@@ -1,5 +1,24 @@
 # Changelog
 
+## [0.1.3] - 2026-12-01
+
+3D and popup fixes. **Most people only need `VibeMAP-0.1.3.jar`**: replace the old jar in
+`plugins/` and restart. The separate `vibemap-0.1.3-*` binaries are optional, for rendering
+without a server.
+
+### Fixed
+- Clicking a marker opened its popup in the top-left corner instead of at the marker.
+- Zooming in on the 3D view could make tiles blurrier instead of sharper. Tiles are now picked
+  with a quadtree, so zooming in only ever sharpens.
+- `serve` could pick the wrong tile format when height tiles were newer than colour tiles.
+
+### Changed
+- 3D forests are smooth: height tiles drop through leaves and trunks to the ground instead of
+  making fields of one-block spikes. Log buildings keep their height. Existing tiles change on
+  their next render; run a full render to update the whole map at once.
+- Tall building walls take the colour of the block at the top instead of a smear of roof and
+  ground, and are shaded by the way they face.
+
 ## [0.1.2] - 2026-12-01
 
 Editor update. **Most people only need `VibeMAP-0.1.2.jar`**: replace the old jar in `plugins/`
