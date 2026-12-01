@@ -549,7 +549,11 @@ export class TileRenderer {
       e.state = e.tex || e.img ? 'ready' : 'missing';
       return;
     }
-    if (e.state === 'ready' && (e.tex || e.img)) {
+    // A refresh (invalidate() already set state 'loading') keeps the old image underneath
+    // and crossfades; without this the tile faded in from transparent: a visible blink.
+    if (e.tex || e.img) {
+      if (this.gl && e.prevTex) this.gl.deleteTexture(e.prevTex);
+      this.closeImage(e.prevImg);
       e.prevTex = e.tex; e.prevImg = e.img; e.prevBorn = now;
     }
     e.version = version;
@@ -981,19 +985,18 @@ export class TileRenderer {
         gl.activeTexture(gl.TEXTURE0);
         if (e.prevTex) {
           const pa = this.reduced ? 1 : clamp((now - e.prevBorn) / REFRESH_FADE_MS, 0, 1);
-          gl.disable(gl.POLYGON_OFFSET_FILL);
+          // Crossfade on identical geometry: LEQUAL lets the second pass through at the
+          // same depth. No polygon offset: it pulled refreshing coarse placeholders in
+          // front of the finer tiles drawn after them (a visible "clone" for ~400 ms).
           gl.bindTexture(gl.TEXTURE_2D, e.prevTex);
           gl.uniform1f(mesh.u.uAlpha, 1);
           gl.drawElements(gl.TRIANGLES, grid.count, gl.UNSIGNED_INT, 0);
           if (pa >= 1) { gl.deleteTexture(e.prevTex); e.prevTex = null; }
-          gl.enable(gl.POLYGON_OFFSET_FILL);
-          gl.polygonOffset(-1, -1);
         }
         gl.bindTexture(gl.TEXTURE_2D, e.tex);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
         gl.uniform1f(mesh.u.uAlpha, a);
         gl.drawElements(gl.TRIANGLES, grid.count, gl.UNSIGNED_INT, 0);
-        gl.disable(gl.POLYGON_OFFSET_FILL);
         this.drawn.add(e.key);
         this.lodHist[srcLod]++;
       }
@@ -1035,7 +1038,8 @@ export class TileRenderer {
         const key = this.key(world, lod - 1, cx, cz);
         if (!selected.has(key)) return false;
         const c = this.cache.get(key);
-        if (!this.drawable(c) || this.alpha(c, now, FADE_MS) < 1) return false;
+        // A refreshing child crossfades over its old texture, so it still covers.
+        if (!this.drawable(c) || (this.alpha(c, now, FADE_MS) < 1 && !c.prevTex)) return false;
         const D = Math.hypot((cx + 0.5) * size - eye[0], (cz + 0.5) * size - eye[2]);
         if (lodFor(D) > lod - 1) return false;
       }
