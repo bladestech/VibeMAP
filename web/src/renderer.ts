@@ -101,7 +101,12 @@ void main() {
   vec4 base = texture(uTex, vUv);
   vec3 n = heightNormal(vUv, uExag, uBlockSpan);
   float diff = max(dot(n, uSunDir), 0.0);
-  vec3 lit = base.rgb * (uAmbient + diff * uLight);
+  // Hillshade relative to flat ground: flat terrain keeps its exact tile colour, slopes
+  // facing the sun brighten and slopes facing away darken. (Multiplying by the raw 3D
+  // lighting lifted flat ground ~15% and tinted it: the map looked overexposed.)
+  float flatLit = uAmbient + max(uSunDir.y, 0.05);
+  float shade = clamp((uAmbient + diff) / flatLit, 0.45, 1.3);
+  vec3 lit = base.rgb * shade;
   outColor = vec4(lit * uAlpha, base.a * uAlpha);
   outColor.rgb = mix(outColor.rgb, uTint * outColor.a, uTintOn);
 }`;

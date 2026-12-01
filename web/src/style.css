@@ -764,19 +764,22 @@ mark { background: var(--active); color: var(--grass); border-radius: 3px; paddi
 
 /* ---------- enter editor ---------- */
 .editor-enter {
-  position: absolute; left: 50%; bottom: 16px; transform: translateX(-50%);
+  /* Centred with auto margins, not translateX(-50%): the entrance animation owns
+     `transform`, and a filled animation would otherwise cancel the centring. */
+  position: absolute; left: 0; right: 0; margin-inline: auto; width: fit-content; bottom: 16px;
   z-index: 34; height: 40px; padding: 0 16px; gap: 8px;
   color: var(--grass); border-color: var(--border-strong);
-  animation: rise-in 0.5s var(--spring) 0.3s both;
+  animation: rise-in 0.5s var(--spring) 0.3s backwards;
 }
-.editor-enter:hover { transform: translateX(-50%) translateY(-2px); box-shadow: 0 0 18px var(--glow); }
+.editor-enter:hover { transform: translateY(-2px); box-shadow: 0 0 18px var(--glow); }
 .editor-enter[hidden] { display: none; }
 
 /* ---------- editor toolbar ---------- */
 .editor-toolbar {
-  position: absolute; top: calc(var(--navbar-h) + 20px); left: 50%; transform: translateX(-50%);
+  /* Auto-margin centring; see .editor-enter for why not translateX(-50%). */
+  position: absolute; top: calc(var(--navbar-h) + 20px); left: 0; right: 0; margin-inline: auto; width: fit-content;
   z-index: 46; display: flex; align-items: center; gap: 8px; padding: 6px 8px;
-  animation: drop-in 0.4s var(--spring) both; max-width: min(900px, calc(100% - 24px));
+  animation: drop-in 0.4s var(--spring) backwards; max-width: min(900px, calc(100% - 24px));
 }
 .et-scroll {
   display: flex; align-items: center; gap: 5px;
@@ -1018,18 +1021,29 @@ select.field-input { cursor: pointer; }
 
 /* ---------- round-2 responsive ---------- */
 @media (max-width: 720px) {
+  /* Two header rows on phones: one row pushed Layers, 3D, Relief, Theme and Share
+     off-screen with no way to reach them. Everything below the header keys off
+     --navbar-h, so it moves down with it. (No overflow scroll: it would clip the
+     world menu, which lives inside the header.) */
+  :root { --navbar-h: 92px; }
+  .navbar { flex-wrap: wrap; align-content: center; row-gap: 6px; padding: 4px 8px; }
   .nav-kbd { display: none; }
   .hud-convert { display: none; }
-  .editor-enter { bottom: 12px; height: 38px; }
+  /* Phone: the editor entry becomes a round icon button above the zoom bar, clear of
+     the coordinates HUD and the bottom-left widgets. */
+  .editor-enter { left: auto; right: 8px; margin: 0; bottom: 146px; width: 38px; height: 38px; padding: 0; justify-content: center; }
+  .editor-enter > span { display: none; }
+  /* Notices drop in under the header instead of covering the bottom chrome. */
+  .toast-root, .terrain-on .toast-root { top: calc(var(--navbar-h) + 12px); bottom: auto; }
   .editor-toolbar {
-    top: calc(var(--navbar-h) + 14px); left: 8px; right: 8px; transform: none;
+    top: calc(var(--navbar-h) + 14px); left: 8px; right: 8px; width: auto; margin: 0;
     max-width: none; justify-content: flex-start;
   }
   .et-layer-label, .et-who-pre { display: none; }
   .et-layer-select { max-width: 96px; }
   .editor-sheet { top: auto; bottom: 8px; right: 8px; left: 8px; width: auto; max-height: 52vh; transform-origin: bottom center; }
-  .minimap { right: 8px; bottom: auto; top: calc(var(--navbar-h) + 14px); }
-  .minimap-canvas { width: 132px; height: 132px; }
+  /* No room on a phone: it covered the top-right widgets. Search and pinch-zoom cover it. */
+  .minimap { display: none; }
   .search-card { max-height: 70vh; }
   .search-scrim { padding-top: 8vh; }
   .modal { width: 100%; }
@@ -1043,10 +1057,13 @@ select.field-input { cursor: pointer; }
 .nav-relief.on { color: var(--amber); background: rgba(245, 166, 35, 0.13); border-color: var(--border-strong); box-shadow: 0 0 14px rgba(245, 166, 35, 0.22); }
 
 .terrain-dock {
-  position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%);
+  /* Auto-margin centring; see .editor-enter for why not translateX(-50%). */
+  /* One row up (clear of the coordinates HUD), and narrow enough to clear the
+     minimap + zoom bar (~254px) on either side; wider content scrolls in .td-scroll. */
+  position: absolute; left: 0; right: 0; margin-inline: auto; width: fit-content; bottom: 60px;
   z-index: 32; display: flex; align-items: stretch; gap: 12px; padding: 10px 14px;
-  max-width: min(980px, calc(100% - 24px));
-  animation: rise-in 0.45s var(--spring) both;
+  max-width: min(980px, calc(100% - 540px));
+  animation: rise-in 0.45s var(--spring) backwards;
 }
 .terrain-dock[hidden] { display: none; }
 .td-compass {
@@ -1122,13 +1139,13 @@ select.field-input { cursor: pointer; }
 }
 
 /* Keep floating chrome clear of the dock. */
-.terrain-on .toast-root { bottom: 172px; }
-.terrain-on .editor-enter { bottom: 172px; }
+.terrain-on .toast-root { bottom: 220px; }
+.terrain-on .editor-enter { bottom: 220px; }
 .mode-3d .vignette { opacity: 0.3; }
 
 /* Editor toolbar vs the top-right widget stack on narrow windows. */
 @media (max-width: 1280px) {
-  .editing .editor-toolbar { left: 12px; right: 12px; transform: none; max-width: none; }
+  .editing .editor-toolbar { left: 12px; right: 12px; width: auto; margin: 0; max-width: none; }
   .editing .widget-corner.top_left,
   .editing .widget-corner.top_right { top: calc(var(--navbar-h) + 82px); }
   .editing .panel, .editing .editor-sheet { top: calc(var(--navbar-h) + 82px); }
@@ -1136,7 +1153,9 @@ select.field-input { cursor: pointer; }
 @media (max-width: 1100px) {
   .nav-label { display: none; }
   .nav-kbd { display: none; }
-  .terrain-dock { left: 12px; right: 12px; bottom: 62px; transform: none; max-width: none; }
+  .terrain-dock { left: 12px; right: 12px; bottom: 62px; width: auto; margin: 0; max-width: none; }
+  /* The full-width dock would cover the minimap; hide it while the dock is open. */
+  .terrain-on .minimap { display: none; }
   .terrain-on .toast-root { bottom: 224px; }
   .terrain-on .editor-enter { bottom: 224px; }
 }
@@ -1144,8 +1163,8 @@ select.field-input { cursor: pointer; }
   .terrain-dock { left: 8px; right: 8px; bottom: 56px; padding: 8px 10px; gap: 8px; }
   .td-compass svg { width: 38px; height: 38px; }
   .td-range { width: 128px; }
-  .terrain-on .toast-root { bottom: 210px; }
-  .terrain-on .editor-enter { bottom: 210px; }
+  .terrain-on .toast-root { top: calc(var(--navbar-h) + 12px); bottom: auto; }
+  .terrain-on .editor-enter { bottom: 216px; }
   .editing .widget-corner.top_left,
   .editing .widget-corner.top_right { top: calc(var(--navbar-h) + 74px); }
 }
