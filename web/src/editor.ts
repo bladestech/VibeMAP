@@ -54,6 +54,15 @@ const dist = (a: Pos, b: Pos) => Math.hypot(a.x - b.x, a.z - b.z);
  * drafts through the shared overlay's extra pass; consumes single-pointer gestures
  * through the input interceptor while wheel zoom and space/middle-drag pan still work.
  */
+/** Handle hit radii in CSS px; fingers get a bigger target than a mouse. */
+const COARSE = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
+const VERT_HIT = COARSE ? 22 : 13;
+const EDGE_HIT = COARSE ? 18 : 11;
+/** Shift-drawing locks segments to multiples of this angle. */
+const ANGLE_STEP = Math.PI / 4;
+/** Ctrl+D copies are offset by this many blocks so the copy is visible. */
+const DUP_OFFSET = 16;
+
 export class EditorController {
   private host: EditorHost;
   session: { token: string; player: string; expires: number } | null = null;
@@ -62,6 +71,11 @@ export class EditorController {
   selectedId: string | null = null;
   snapEnabled = true;
   private altHeld = false;
+  private shiftHeld = false;
+  /** Id of a just-created shape whose property sheet should focus the name field. */
+  focusNameFor: string | null = null;
+  /** Last pointer position in world space, so a Shift press can refresh the preview. */
+  private lastWorld: Pos | null = null;
   private draft: Draft | null = null;
   private drag: Drag | null = null;
   private preview: Marker | null = null;
@@ -75,7 +89,10 @@ export class EditorController {
   constructor(host: EditorHost) {
     this.host = host;
     this.keyHandler = e => this.onKey(e);
-    this.keyUpHandler = e => { if (e.key === 'Alt') this.altHeld = false; };
+    this.keyUpHandler = e => {
+      if (e.key === 'Alt') this.altHeld = false;
+      if (e.key === 'Shift') { this.shiftHeld = false; this.refreshCursor(); }
+    };
     window.addEventListener('keydown', this.keyHandler, true);
     window.addEventListener('keyup', this.keyUpHandler, true);
   }
@@ -200,6 +217,7 @@ export class EditorController {
     const cam = this.host.cam;
     const w = cam.screenToWorld(sx, sy);
     if (e.altKey) this.altHeld = true;
+    this.shiftHeld = e.shiftKey;
     if (this.tool === 'select') return this.selectDown(sx, sy, w);
     if (!this.activeLayerId) { toast('Create or pick an editor layer first', 'info'); return false; }
     const p = this.placePoint(w);
@@ -208,7 +226,13 @@ export class EditorController {
     if (this.tool === 'rect') { this.draft = { kind: 'rect', a: p, b: p }; this.host.invalidate(); return true; }
     // ring tools
     if (this.draft && this.draft.kind === 'ring') {
-      this.draft.points.push(p);
+      const pts = this.draft.points;
+      const near = (q: Pos | undefined): boolean =>
+        !!q && Math.hypot(cam.worldToScreenX(q.x) - sx, cam.worldToScreenY(q.z) - sy) <= VERT_HIT;
+      // Click the first corner to close an area/hole, or the last point again to end a line.
+      const closes = this.draft.tool !== 'polyline' ? pts.length >= 3 && near(pts[0]) : pts.length >= 2 && near(pts[pts.length - 1]);
+      if (closes) { this.finishRing(); return true; }
+      pts.push(p);
       this.draft.cursor = p;
     } else {
       const holeTarget = this.tool === 'hole' ? this.selectedId ?? undefined : undefined;
@@ -234,6 +258,9 @@ export class EditorController {
     const cam = this.host.cam;
     const w = cam.screenToWorld(sx, sy);
     this.altHeld = e.altKey;
+    this.shiftHeld = e.shiftKey;
+    this.lastWorld = w;
+    if (this.tool !== 'select') document.querySelector('.map')?.classList.remove('handle-hover');
     if (this.drag) { this.dragMove(w); return; }
     if (this.draft) {
       const p = this.placePoint(w);
@@ -246,6 +273,7 @@ export class EditorController {
     }
     if (this.tool === 'select') {
       this.hoverHandle = this.handleAt(sx, sy);
+      document.querySelector('.map')?.classList.toggle('handle-hover', this.hoverHandle >= 0);
       this.snap = null;
       this.host.invalidate();
       return;
@@ -296,12 +324,33 @@ export class EditorController {
   }
 
   private placePoint(w: Pos): Pos {
+    // Shift: lock the segment from the previous corner to 45° steps (straight borders).
+    const anchor = this.shiftHeld ? this.angleAnchor() : null;
+    if (anchor) {
+      const dx = w.x - anchor.x, dz = w.z - anchor.z;
+      const len = Math.hypot(dx, dz);
+      const a = Math.round(Math.atan2(dz, dx) / ANGLE_STEP) * ANGLE_STEP;
+      return { x: Math.round(anchor.x + Math.cos(a) * len), z: Math.round(anchor.z + Math.sin(a) * len) };
+    }
     if (this.snapEnabled && !this.altHeld) {
       const hit = findSnap(this.snapCandidates(), w.x, w.z, 11 / this.host.cam.scale, this.drag?.id);
-      if (hit) return { x: hit.pos.x, z: hit.pos.z };
+      // Corners snap exactly; a point projected onto an edge rounds to whole blocks.
+      if (hit) return hit.kind === 'vertex' ? { x: hit.pos.x, z: hit.pos.z } : { x: Math.round(hit.pos.x), z: Math.round(hit.pos.z) };
       return { x: Math.round(w.x), z: Math.round(w.z) };
     }
     return { x: w.x, z: w.z };
+  }
+
+  /** The corner a Shift-locked segment starts from: the last placed corner while drawing,
+   *  or the previous corner of the ring while dragging one. */
+  private angleAnchor(): Pos | null {
+    if (this.draft && this.draft.kind === 'ring') return this.draft.points[this.draft.points.length - 1] ?? null;
+    const d = this.drag;
+    if (d && d.kind === 'vertex') {
+      const ring = this.ringOf(d.start, d.ring);
+      if (ring && ring.length > 1) return ring[(d.index - 1 + ring.length) % ring.length];
+    }
+    return null;
   }
 
   // ---------- select-mode handles ----------
@@ -312,14 +361,14 @@ export class EditorController {
     const verts = this.handleVertices(m);
     for (let i = 0; i < verts.length; i++) {
       const hx = cam.worldToScreenX(verts[i].x), hy = cam.worldToScreenY(verts[i].z);
-      if (Math.hypot(hx - sx, hy - sy) <= 9) return i;
+      if (Math.hypot(hx - sx, hy - sy) <= VERT_HIT) return i;
     }
     // edge midpoints (insert) encoded as 1000 + edgeIndex
     const edges = this.handleEdges(m);
     for (let i = 0; i < edges.length; i++) {
       const mx = (edges[i][0].x + edges[i][1].x) / 2, mz = (edges[i][0].z + edges[i][1].z) / 2;
       const hx = cam.worldToScreenX(mx), hy = cam.worldToScreenY(mz);
-      if (Math.hypot(hx - sx, hy - sy) <= 8) return 1000 + i;
+      if (Math.hypot(hx - sx, hy - sy) <= EDGE_HIT) return 1000 + i;
     }
     return -1;
   }
@@ -439,7 +488,10 @@ export class EditorController {
     const base = clone(d.start);
     const p = this.placePoint(w);
     if (d.kind === 'move') {
-      const dx = w.x - d.origin.x, dz = w.z - d.origin.z;
+      // Whole blocks, so moved shapes stay on the block grid (Alt: free).
+      const free = this.altHeld || !this.snapEnabled;
+      const dx = free ? w.x - d.origin.x : Math.round(w.x - d.origin.x);
+      const dz = free ? w.z - d.origin.z : Math.round(w.z - d.origin.z);
       if (Math.abs(dx) > 0.01 || Math.abs(dz) > 0.01) d.moved = true;
       const shift = (q: Pos): Pos => ({ x: q.x + dx, z: q.z + dz });
       if (base.type === 'point' && base.pos) base.pos = shift(base.pos);
@@ -577,6 +629,9 @@ export class EditorController {
   }
 
   private pushCreate(m: Marker): void {
+    // A new shape opens its sheet with the name field focused; selecting an existing one
+    // doesn't, so Delete/arrows/Ctrl+Z keep acting on the shape.
+    this.focusNameFor = m.id;
     const redo: MarkerOp[] = [{ op: 'upsert_marker', marker: clone(m) }];
     const undo: MarkerOp[] = [{ op: 'remove_marker', layer: m.layer, id: m.id }];
     this.runOps(redo, { undo, redo, label: 'Create shape' });
@@ -586,6 +641,46 @@ export class EditorController {
     const redo: MarkerOp[] = [{ op: 'upsert_marker', marker: clone(after) }];
     const undo: MarkerOp[] = [{ op: 'upsert_marker', marker: clone(before) }];
     this.runOps(redo, { undo, redo, label });
+  }
+
+  /** A copy of a shape moved by whole blocks. */
+  private shifted(m: Marker, dx: number, dz: number): Marker {
+    const out = clone(m);
+    const s = (q: Pos): Pos => ({ x: q.x + dx, z: q.z + dz });
+    if (out.pos) out.pos = s(out.pos);
+    if (out.center) out.center = s(out.center);
+    if (out.min) out.min = s(out.min);
+    if (out.max) out.max = s(out.max);
+    if (out.points) out.points = out.points.map(s);
+    if (out.holes) out.holes = out.holes.map(h => h.map(s));
+    return out;
+  }
+
+  /** Arrow keys: move the selected shape by whole blocks (one undo step per press). */
+  nudgeSelected(dx: number, dz: number): void {
+    const m = this.selected;
+    if (!m || !this.isEditable(m)) return;
+    this.commitEdit(m, this.shifted(m, dx, dz), 'Nudge');
+  }
+
+  /** Ctrl+D: copy the selected shape next to the original and select the copy. */
+  duplicateSelected(): void {
+    const m = this.selected;
+    if (!m || !this.isEditable(m)) return;
+    const copy = this.shifted(m, DUP_OFFSET, DUP_OFFSET);
+    copy.id = uid('m');
+    if (copy.label) copy.label = `${copy.label} copy`;
+    this.pushCreate(copy);
+    this.select(copy.id);
+    toast('Duplicated', 'check');
+  }
+
+  /** Re-run hover with the last pointer position (Shift pressed/released mid-draw). */
+  private refreshCursor(): void {
+    if (!this.lastWorld || !this.draft) return;
+    const cam = this.host.cam;
+    const s = { x: cam.worldToScreenX(this.lastWorld.x), y: cam.worldToScreenY(this.lastWorld.z) };
+    this.move(s.x, s.y, { altKey: this.altHeld, shiftKey: this.shiftHeld } as PointerEvent);
   }
 
   /** Apply ops optimistically, send to server, roll back on error. */
@@ -806,7 +901,19 @@ export class EditorController {
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
     if (e.key === 'Alt') { this.altHeld = true; return; }
+    if (e.key === 'Shift') { this.shiftHeld = true; this.refreshCursor(); return; }
     const mod = e.ctrlKey || e.metaKey;
+    if (mod && (e.key === 'd' || e.key === 'D') && this.tool === 'select' && this.selectedId) {
+      e.preventDefault(); e.stopPropagation(); this.duplicateSelected(); return;
+    }
+    // Arrow keys nudge the selected shape (Shift: 10 blocks) instead of panning.
+    const nudge: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] };
+    if (!mod && nudge[e.key] && this.tool === 'select' && this.selectedId && !this.drag) {
+      e.preventDefault(); e.stopPropagation();
+      const step = e.shiftKey ? 10 : 1;
+      this.nudgeSelected(nudge[e.key][0] * step, nudge[e.key][1] * step);
+      return;
+    }
     if (mod && (e.key === 'z' || e.key === 'Z')) {
       e.preventDefault(); e.stopPropagation();
       if (e.shiftKey) this.redo(); else this.undo();
@@ -874,8 +981,16 @@ export class EditorController {
           ctx.fillStyle = rgba(parseColor(this.draft.tool === 'hole' ? red : grass)!, 0.12);
           ctx.fill();
         }
-        for (const p of pts) this.dot(ctx, X(p.x), Y(p.z), 4, grass);
-        this.dot(ctx, X(cur.x), Y(cur.z), 3.5, amber);
+        for (const p of pts) this.dot(ctx, X(p.x), Y(p.z), 5, grass);
+        // Once an area can close, the first corner grows into a target (click it to finish).
+        if (this.draft.tool !== 'polyline' && pts.length >= 3) {
+          const f = pts[0];
+          const fx = X(f.x), fy = Y(f.z);
+          const onIt = Math.hypot(X(cur.x) - fx, Y(cur.z) - fy) <= VERT_HIT;
+          ctx.beginPath(); ctx.arc(fx, fy, onIt ? 11 : 8, 0, Math.PI * 2);
+          ctx.strokeStyle = rgba(parseColor(amber)!, onIt ? 1 : 0.7); ctx.lineWidth = 2.5; ctx.stroke();
+        }
+        this.dot(ctx, X(cur.x), Y(cur.z), 4, amber);
         const live = this.liveRingMetrics(pts, cur, this.draft.tool === 'polygon');
         this.badge(ctx, X(cur.x) + 14, Y(cur.z) - 14, live);
       } else if (this.draft.kind === 'circle') {
@@ -907,22 +1022,36 @@ export class EditorController {
       ctx.save();
       const verts = this.handleVertices(sel);
       const edges = this.handleEdges(sel);
-      ctx.strokeStyle = rgba(parseColor(diamond)!, 0.5);
-      ctx.lineWidth = 1.5;
-      for (const [a, b] of edges) {
+      const dia = parseColor(diamond)!;
+      // Edge midpoints: drag to add a corner. A "+" so they read as "insert".
+      edges.forEach(([a, b], i) => {
         const mx = X((a.x + b.x) / 2), my = Y((a.z + b.z) / 2);
-        ctx.beginPath(); ctx.arc(mx, my, 3.5, 0, Math.PI * 2);
-        ctx.fillStyle = rgba(parseColor(diamond)!, 0.85); ctx.fill();
-      }
+        const hot = 1000 + i === this.hoverHandle;
+        const r = hot ? 7 : 5.5;
+        ctx.beginPath(); ctx.arc(mx, my, r + 1.5, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(8,12,10,0.75)'; ctx.fill();
+        ctx.beginPath(); ctx.arc(mx, my, r, 0, Math.PI * 2);
+        ctx.fillStyle = hot ? amber : rgba(dia, 0.95); ctx.fill();
+        ctx.strokeStyle = '#0b120e'; ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.moveTo(mx - r * 0.5, my); ctx.lineTo(mx + r * 0.5, my);
+        ctx.moveTo(mx, my - r * 0.5); ctx.lineTo(mx, my + r * 0.5);
+        ctx.stroke();
+      });
+      // Corners: big round grips with a dark outline so they show on any terrain.
       verts.forEach((v, i) => {
         const hx = X(v.x), hy = Y(v.z);
         const hot = i === this.hoverHandle;
-        const size = hot ? 6 : 4.5;
-        ctx.beginPath();
-        ctx.rect(hx - size, hy - size, size * 2, size * 2);
-        ctx.fillStyle = hot ? amber : '#ffffff';
-        ctx.fill();
-        ctx.lineWidth = 2;
+        const r = (hot ? 9 : 7) + (COARSE ? 2 : 0);
+        if (hot) {
+          ctx.beginPath(); ctx.arc(hx, hy, r + 6, 0, Math.PI * 2);
+          ctx.fillStyle = rgba(parseColor(amber)!, 0.22); ctx.fill();
+        }
+        ctx.beginPath(); ctx.arc(hx, hy, r + 2, 0, Math.PI * 2);
+        ctx.fillStyle = 'rgba(8,12,10,0.8)'; ctx.fill();
+        ctx.beginPath(); ctx.arc(hx, hy, r, 0, Math.PI * 2);
+        ctx.fillStyle = '#ffffff'; ctx.fill();
+        ctx.lineWidth = 2.5;
         ctx.strokeStyle = rgba(parseColor(hot ? amber : diamond)!, 1);
         ctx.stroke();
       });
@@ -954,6 +1083,56 @@ export class EditorController {
       ctx.stroke();
       ctx.restore();
     }
+
+    this.drawHint(ctx, cam);
+  }
+
+  /** What the keys and clicks do right now, as a pill above the bottom bar. */
+  private hintText(narrow: boolean): string {
+    const d = this.draft;
+    if (d && d.kind === 'ring') {
+      const finish = d.tool === 'polyline' ? 'click the last point again' : 'click the first corner';
+      return narrow
+        ? `Tap to add · ${finish} to finish`
+        : `Click to add corners · ${finish} or Enter to finish · Backspace undoes · Shift locks angles`;
+    }
+    if (d) return narrow ? 'Drag to size' : 'Drag to size · Esc cancels';
+    if (this.drag) return narrow ? '' : 'Shift locks angles · Alt places freely';
+    if (this.tool === 'select') {
+      if (this.selected && this.isEditable(this.selected)) {
+        return narrow
+          ? 'Drag corners · drag + to add one'
+          : 'Drag corners · drag + to add one · Delete removes · arrows nudge · Ctrl+D duplicates';
+      }
+      return narrow ? 'Tap a shape to edit it' : 'Click a shape to edit it · drag to move the map';
+    }
+    if (this.tool === 'point') return narrow ? 'Tap to place a marker' : 'Click to place a marker · drag to move the map';
+    if (this.tool === 'rect' || this.tool === 'circle') return narrow ? 'Drag to draw' : 'Drag to draw · Space + drag moves the map';
+    return narrow ? 'Tap to place the first corner' : 'Click to place the first corner · drag to move the map';
+  }
+
+  private drawHint(ctx: CanvasRenderingContext2D, cam: Camera): void {
+    const narrow = cam.width < 900;
+    const text = this.hintText(narrow);
+    if (!text) return;
+    ctx.save();
+    ctx.font = '600 11.5px system-ui, sans-serif';
+    // Wide screens: stay clear of the bottom-left widgets and the minimap (~270px each side).
+    const room = cam.width - (narrow ? 24 : 540);
+    const w = Math.min(ctx.measureText(text).width + 22, room);
+    const h = 26;
+    const x = (cam.width - w) / 2;
+    const y = cam.height - (narrow ? 112 : 96);
+    ctx.fillStyle = 'rgba(12,16,14,0.82)';
+    ctx.strokeStyle = 'rgba(111,212,79,0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, h, 13);
+    ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#dff5e5';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(text, cam.width / 2, y + h / 2, w - 16);
+    ctx.restore();
   }
 
   private liveRingMetrics(pts: Pos[], cur: Pos, closed: boolean): string {

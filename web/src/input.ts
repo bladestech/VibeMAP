@@ -102,6 +102,10 @@ export class Input {
 
   private onDown = (e: PointerEvent): void => {
     if (this.onUi(e)) return;
+    // Pressing the map takes keyboard focus back from any panel field, so map and
+    // editor shortcuts work again.
+    const focused = document.activeElement as HTMLElement | null;
+    if (focused && focused !== document.body && focused.matches('input, textarea, select, [contenteditable="true"]')) focused.blur();
     this.suppressCtx = false;
     if (e.button === 2) {
       // Right-drag orbits/tilts in 3D; a plain right-click still opens the menu.
@@ -163,7 +167,11 @@ export class Input {
     const p = this.local(e);
     const rec = this.pointers.get(e.pointerId);
     if (!rec) {
-      if (e.pointerType === 'mouse') this.cb.hover(p.x, p.y);
+      if (e.pointerType === 'mouse') {
+        this.cb.hover(p.x, p.y);
+        // Hover also feeds the editor/ruler: rubber-band preview, handle highlight.
+        if (this.gesture?.active() && !this.onUi(e)) this.gesture.move(p.x, p.y, e);
+      }
       return;
     }
     rec.x = p.x; rec.y = p.y;

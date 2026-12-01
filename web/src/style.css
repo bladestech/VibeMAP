@@ -140,6 +140,8 @@ body {
 }
 .map.grabbing { cursor: grabbing; }
 .map.pointing { cursor: pointer; }
+.map.handle-hover { cursor: grab; }
+.map.handle-hover.grabbing { cursor: grabbing; }
 @keyframes void-drift {
   0% { background-position: 0% 0%, 100% 100%, 60% 0%, 0 0; }
   100% { background-position: 70% 40%, 20% 60%, 30% 60%, 0 0; }

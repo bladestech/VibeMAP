@@ -407,8 +407,12 @@ export class EditorUI {
 
     this.app.appendChild(sheet);
     this.sheet = sheet;
-    // Make the post-draw flow obvious: land in the name field, ready to type.
-    setTimeout(() => { labelInput.focus({ preventScroll: true }); labelInput.select(); }, 90);
+    // After drawing a new shape, land in the name field ready to type. Selecting an existing
+    // shape leaves focus on the map so editor shortcuts (Delete, arrows, Ctrl+Z) work.
+    if (this.editor.focusNameFor === m.id) {
+      this.editor.focusNameFor = null;
+      setTimeout(() => { labelInput.focus({ preventScroll: true }); labelInput.select(); }, 90);
+    }
   }
 
   private patchStyle(patch: Partial<Style>): void {
