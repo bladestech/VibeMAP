@@ -135,6 +135,10 @@ ARM servers aren't supported yet.
 
 Players with `vibemap.hidden` never appear on the live map.
 
+`/vibemap render world` force re-renders the whole world. `/vibemap render world 500` re-renders
+the regions within 500 blocks of you, or of the world spawn when run from the console. Normal map
+updates need neither: changed chunks re-render on their own.
+
 ## Running it on a public server
 
 - Put the map behind a reverse proxy with **HTTPS** (nginx, Caddy) if anyone uses the editor, and

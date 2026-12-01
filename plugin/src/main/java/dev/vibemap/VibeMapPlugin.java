@@ -337,6 +337,22 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
         if (radius == null) {
             sendCommand(s, "render_full", args);
         } else {
+            // The daemon needs a centre: the sender's position when they stand in that world,
+            // otherwise the world spawn (console, or a player in another world).
+            double x = 0;
+            double z = 0;
+            if (s instanceof Player p && p.getWorld().getName().equals(world)) {
+                x = p.getLocation().getX();
+                z = p.getLocation().getZ();
+            } else {
+                World w = Bukkit.getWorld(world);
+                if (w != null) {
+                    x = w.getSpawnLocation().getX();
+                    z = w.getSpawnLocation().getZ();
+                }
+            }
+            args.addProperty("x", x);
+            args.addProperty("z", z);
             args.addProperty("radius", radius);
             sendCommand(s, "render_radius", args);
         }
