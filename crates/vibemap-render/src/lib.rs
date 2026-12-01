@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use thiserror::Error;
 use vibemap_anvil::{Decompressor, Region};
-use vibemap_palette::{BlockColor, BlockId, Palette, Tint};
+use vibemap_palette::{BlockColor, BlockId, Palette, Tint, Vegetation};
 use vibemap_world::{Chunk, ChunkDecoder};
 
 pub mod encode;
@@ -100,6 +100,9 @@ pub struct Column {
     pub rgba: [u8; 4],
     /// Height used for shading (top of the first non-invisible block).
     pub height: i32,
+    /// Height for 3D terrain tiles: like `height`, but dropping through tree canopies and
+    /// trunks to the ground (see [`ground_height`]). Equals `height` when heights are off.
+    pub ground: i32,
     /// True when the column's result is water (shaded with a fixed factor).
     water: bool,
 }
@@ -136,6 +139,7 @@ fn walk_column(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u32, z
     let top = chunk.surface_y(x, z).clamp(min_y, chunk.max_y());
     let mut y = top - 1;
     let mut height: Option<i32> = None;
+    let mut ground = min_y;
     // Premultiplied front-to-back accumulator of translucent layers, 0..=255 scale.
     let mut acc = [0u32; 3];
     let mut acc_a = 0u32;
@@ -147,14 +151,22 @@ fn walk_column(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u32, z
             y -= 1;
             continue;
         }
-        let h = *height.get_or_insert(y + 1);
+        let h = match height {
+            Some(h) => h,
+            None => {
+                let h = y + 1;
+                height = Some(h);
+                ground = if opts.heights { ground_height(chunk, palette, x, z, y, h) } else { h };
+                h
+            }
+        };
         if is_water(id, &c) {
             let rgb = water_rgb(chunk, palette, opts, x, y, z, &c);
-            return opaque_column(acc, acc_a, rgb, h, true);
+            return opaque_column(acc, acc_a, rgb, h, ground, true);
         }
         let rgb = tinted_rgb(chunk, palette, opts, x, y, z, &c);
         if c.is_opaque() {
-            return opaque_column(acc, acc_a, rgb, h, false);
+            return opaque_column(acc, acc_a, rgb, h, ground, false);
         }
         // Translucent: accumulate; layers beyond the cap are passed through unblended.
         if layers < opts.max_translucent {
@@ -171,18 +183,39 @@ fn walk_column(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u32, z
         // Only translucent layers: output them with their accumulated alpha.
         Some(h) if acc_a > 0 => {
             let rgb: [u8; 3] = std::array::from_fn(|i| ((acc[i] * 255 + acc_a / 2) / acc_a).min(255) as u8);
-            Column { rgba: [rgb[0], rgb[1], rgb[2], acc_a.min(255) as u8], height: h, water: false }
+            Column { rgba: [rgb[0], rgb[1], rgb[2], acc_a.min(255) as u8], height: h, ground, water: false }
         }
-        Some(h) => Column { rgba: [0; 4], height: h, water: false },
-        None => Column { rgba: [0; 4], height: min_y, water: false },
+        Some(h) => Column { rgba: [0; 4], height: h, ground, water: false },
+        None => Column { rgba: [0; 4], height: min_y, ground: min_y, water: false },
     }
+}
+
+/// 3D terrain height of a column whose first visible block is at `first_y` (top `h`): when that
+/// block is a tree canopy (leaves, wart caps, mushroom blocks, vines, bamboo...), drop through
+/// canopy and trunk blocks to the first terrain block, so forests aren't one-block spikes. Log
+/// buildings keep their height because trunks are only skipped below a canopy.
+#[inline]
+fn ground_height(chunk: &Chunk, palette: &Palette, x: u32, z: u32, first_y: i32, h: i32) -> i32 {
+    if palette.vegetation(chunk.block(x, first_y, z)) != Vegetation::Canopy {
+        return h;
+    }
+    let stop = (first_y - 96).max(chunk.min_y());
+    let mut y = first_y - 1;
+    while y >= stop {
+        let id = chunk.block(x, y, z);
+        if !palette.color(id).is_invisible() && palette.vegetation(id) == Vegetation::No {
+            return y + 1;
+        }
+        y -= 1;
+    }
+    h
 }
 
 /// Completes a column with an opaque base colour, compositing the translucent layers above it.
 #[inline]
-fn opaque_column(acc: [u32; 3], acc_a: u32, base: [u32; 3], height: i32, water: bool) -> Column {
+fn opaque_column(acc: [u32; 3], acc_a: u32, base: [u32; 3], height: i32, ground: i32, water: bool) -> Column {
     let rgb: [u8; 3] = std::array::from_fn(|i| (acc[i] + mul255(base[i], 255 - acc_a)).min(255) as u8);
-    Column { rgba: [rgb[0], rgb[1], rgb[2], 255], height, water }
+    Column { rgba: [rgb[0], rgb[1], rgb[2], 255], height, ground, water }
 }
 
 /// Block colour as RGB with grass/foliage biome tint applied when enabled.
@@ -285,6 +318,7 @@ impl Lin {
 struct LinColumn {
     lin: Lin,
     height: i32,
+    ground: i32,
     alpha: u8,
     water: bool,
 }
@@ -294,6 +328,7 @@ struct LinColumn {
 struct BlendCol {
     lin: Lin,
     height: i32,
+    ground: i32,
     alpha: u8,
     water: bool,
     present: bool,
@@ -351,6 +386,7 @@ fn walk_column_lin(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u3
     let top = chunk.surface_y(x, z).clamp(min_y, chunk.max_y());
     let mut y = top - 1;
     let mut height: Option<i32> = None;
+    let mut ground = min_y;
     let mut acc = Lin::default();
     let mut acc_a = 0u32;
     let mut layers = 0u8;
@@ -361,14 +397,22 @@ fn walk_column_lin(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u3
             y -= 1;
             continue;
         }
-        let h = *height.get_or_insert(y + 1);
+        let h = match height {
+            Some(h) => h,
+            None => {
+                let h = y + 1;
+                height = Some(h);
+                ground = if opts.heights { ground_height(chunk, palette, x, z, y, h) } else { h };
+                h
+            }
+        };
         if is_water(id, &c) {
             let base = water_lin(chunk, palette, opts, x, y, z, &c);
-            return finish_lin(acc, acc_a, base, h, true);
+            return finish_lin(acc, acc_a, base, h, ground, true);
         }
         let base = tinted_lin(opts, &c);
         if c.is_opaque() {
-            return finish_lin(acc, acc_a, base, h, false);
+            return finish_lin(acc, acc_a, base, h, ground, false);
         }
         if layers < opts.max_translucent {
             let w = mul255(u32::from(c.rgba[3]), 255 - acc_a);
@@ -382,18 +426,19 @@ fn walk_column_lin(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u3
         Some(h) if acc_a > 0 => LinColumn {
             lin: acc.scaled(255.0 / acc_a as f32),
             height: h,
+            ground,
             alpha: acc_a.min(255) as u8,
             water: false,
         },
-        Some(h) => LinColumn { lin: Lin::default(), height: h, alpha: 0, water: false },
-        None => LinColumn { lin: Lin::default(), height: min_y, alpha: 0, water: false },
+        Some(h) => LinColumn { lin: Lin::default(), height: h, ground, alpha: 0, water: false },
+        None => LinColumn { lin: Lin::default(), height: min_y, ground: min_y, alpha: 0, water: false },
     }
 }
 
 #[inline]
-fn finish_lin(acc: Lin, acc_a: u32, base: Lin, height: i32, water: bool) -> LinColumn {
+fn finish_lin(acc: Lin, acc_a: u32, base: Lin, height: i32, ground: i32, water: bool) -> LinColumn {
     let rest = (255 - acc_a) as f32 / 255.0;
-    LinColumn { lin: acc.add(base.scaled(rest)), height, alpha: 255, water }
+    LinColumn { lin: acc.add(base.scaled(rest)), height, ground, alpha: 255, water }
 }
 
 /// Biome sample of the column's surface (the biome of the block just below the surface).
@@ -506,7 +551,7 @@ fn evaluate_blend(
             return;
         }
         let rgb = c.lin.eval(t).map(|v| (v + 0.5).clamp(0.0, 255.0) as u8);
-        out[idx] = Column { rgba: [rgb[0], rgb[1], rgb[2], c.alpha], height: c.height, water: c.water };
+        out[idx] = Column { rgba: [rgb[0], rgb[1], rgb[2], c.alpha], height: c.height, ground: c.ground, water: c.water };
     });
 }
 
@@ -582,7 +627,7 @@ fn height_value(c: &Column, min_y: i32) -> u16 {
     if c.rgba[3] == 0 {
         return 0;
     }
-    (c.height - min_y + 1).clamp(1, i32::from(u16::MAX)) as u16
+    (c.ground - min_y + 1).clamp(1, i32::from(u16::MAX)) as u16
 }
 
 /// Offset of chunk (lx, lz)'s first height sample, and the stride between its rows.
@@ -710,7 +755,7 @@ impl RegionRenderer {
             for x in 0..16u32 {
                 let i = ((lz * 16 + z) as usize) * BLEND_N + (lx * 16 + x) as usize;
                 let lc = walk_column_lin(&self.chunk, &self.palette, &self.opts, x, z);
-                self.blend_cols[i] = BlendCol { lin: lc.lin, height: lc.height, alpha: lc.alpha, water: lc.water, present: true };
+                self.blend_cols[i] = BlendCol { lin: lc.lin, height: lc.height, ground: lc.ground, alpha: lc.alpha, water: lc.water, present: true };
             }
         }
         // Biomes are stored per 4x4 block column, so one lookup serves each 4x4 group.
@@ -1369,6 +1414,33 @@ mod tests {
     }
 
     #[test]
+    fn trees_drop_to_the_ground_in_3d_heights_but_log_buildings_do_not() {
+        let p = palette();
+        let grass = p.block("minecraft:grass_block");
+        let log = p.block("minecraft:oak_log");
+        let leaves = p.block("minecraft:oak_leaves");
+        // Ground top at y=-60 (grass at -61). Column x=1: a tree (trunk to -55, leaves -54..-52).
+        // Column x=2: a log tower to -50 with no leaves (a log building). Column x=3: open grass.
+        let chunk = build_chunk(-4, 1, |x, y, _| match (x, y) {
+            (_, y) if y <= -61 => grass,
+            (1, -60..=-55) => log,
+            (1, -54..=-52) => leaves,
+            (2, -60..=-51) => log,
+            _ => BlockId::AIR,
+        });
+        let tree = col(&chunk, 1, 1);
+        assert_eq!(tree.height, -51, "2D shading still sees the treetop");
+        assert_eq!(tree.ground, -60, "3D height drops through leaves and trunk to the grass");
+        let tower = col(&chunk, 2, 1);
+        assert_eq!(tower.ground, -50, "a log building without a canopy keeps its height");
+        assert_eq!(col(&chunk, 3, 1).ground, -60);
+        // With heights off no extra work is done and ground mirrors height.
+        let mut cols = [Column::default(); 256];
+        walk_chunk(&chunk, &p, &RenderOptions { heights: false, ..RenderOptions::default() }, &mut cols);
+        assert_eq!(cols[1 + 16].ground, cols[1 + 16].height);
+    }
+
+    #[test]
     fn translucent_glass_blends_over_stone() {
         let p = palette();
         let glass = p.block("minecraft:glass");
@@ -1419,7 +1491,7 @@ mod tests {
     // ---- shading and blit ----
 
     fn flat_cols(h: i32) -> [Column; 256] {
-        [Column { rgba: [100, 100, 100, 255], height: h, water: false }; 256]
+        [Column { rgba: [100, 100, 100, 255], height: h, ground: h, water: false }; 256]
     }
 
     #[test]
@@ -1456,7 +1528,7 @@ mod tests {
         let opts = RenderOptions::default();
         let mut cols = flat_cols(10);
         cols[0].rgba[3] = 0;
-        cols[5] = Column { rgba: [50, 60, 200, 255], height: 20, water: true };
+        cols[5] = Column { rgba: [50, 60, 200, 255], height: 20, ground: 20, water: true };
         let mut tile = Image::tile();
         tile.rgba.fill(9);
         shade_and_blit(&cols, None, &opts, 0, 0, &mut tile);
@@ -1692,7 +1764,7 @@ mod tests {
         }
         assert_eq!(height_value(&ecols[0], -64), 0);
         // A visible column whose surface sits at min_y still gets 1, never the "no data" value.
-        let floor = Column { rgba: [1, 2, 3, 255], height: -64, water: false };
+        let floor = Column { rgba: [1, 2, 3, 255], height: -64, ground: -64, water: false };
         assert_eq!(height_value(&floor, -64), 1);
     }
 

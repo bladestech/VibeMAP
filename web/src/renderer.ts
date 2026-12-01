@@ -156,6 +156,8 @@ uniform vec2 uFogRange;
 uniform vec3 uEye;
 uniform vec3 uTint;
 uniform float uTintOn;
+uniform vec4 uTexRect;
+uniform float uMinY;
 in vec2 vUv;
 in vec2 vTexUv;
 in vec3 vWorld;
@@ -165,11 +167,45 @@ out vec4 outColor;
 ${HGT_FN}
 void main() {
   if (vNoData > 0.5) discard;
-  vec4 base = texture(uTex, vTexUv);
-  if (base.a < 0.01) discard;
   vec3 n = uHasH > 0.5 ? heightNormal(vUv, uExag, uBlockSpan) : vec3(0.0, 1.0, 0.0);
+  // The drawn triangle's own orientation. On coarse meshes one triangle spans from a ground
+  // vertex to a rooftop vertex across several texels, so the per-texel normal sees flat
+  // ground under most of a wall; the geometric normal knows it's a wall.
+  vec3 gn = normalize(cross(dFdx(vWorld), dFdy(vWorld)));
+  if (gn.y < 0.0) gn = -gn;
+  // Walls (steep faces between a high and a low column) take the colour of the block at
+  // the top of the drop instead of blending roof into ground: step uphill 1, 2, 4, 8, 16
+  // texels (distant tiles use coarse meshes whose cells span many texels) and use the first
+  // sample at or above this point, i.e. this wall's top edge. (The highest sample would
+  // pick up spires or huts standing further in, striping the wall.) Flat ground keeps its
+  // own texel.
+  float steep = uHasH > 0.5 ? 1.0 - smoothstep(0.25, 0.55, gn.y) : 0.0;
+  vec2 tuv = vTexUv;
+  if (steep > 0.0) {
+    vec2 up = -gn.xz;
+    float len = length(up);
+    if (len > 1e-4) {
+      up /= len;
+      float e = 1.0 / uHSize;
+      // Compare against this pixel's real height on the wall: ground samples are below it,
+      // the wall's top edge is the first sample at or above it.
+      float yHere = vWorld.y - 0.5 * uExag;
+      float d = 1.0;
+      for (int k = 0; k < 5; k++, d *= 2.0) {
+        vec2 q = clamp(vUv + up * e * d, vec2(0.0), vec2(1.0));
+        if ((hgt(q) - 1.0 + uMinY) * uExag >= yHere) { tuv = uTexRect.xy + q * uTexRect.zw; break; }
+      }
+    }
+  }
+  vec4 base = texture(uTex, tuv);
+  if (base.a < 0.01) discard;
+  // Walls are lit by their face; terrain by the smooth per-texel normal.
+  n = normalize(mix(n, gn, steep));
   float diff = max(dot(n, uSunDir), 0.0);
   vec3 lit = base.rgb * (uAmbient + diff * uLight);
+  // A touch darker on walls so vertical faces read as faces; sun direction already
+  // shades each side differently.
+  lit *= mix(1.0, 0.82, steep);
   // Skirts reuse the edge texel; darken so the short drop reads as shadow, not a cliff.
   lit *= mix(1.0, 0.45, vSkirt);
   float dist = length(vWorld - uEye);

@@ -104,6 +104,42 @@ const DEFAULT_PLAINS: BiomeColors = BiomeColors { grass: [145, 189, 89], foliage
 const DEFAULT_WATER: BlockColor = BlockColor { rgba: [63, 118, 228, 255], tint: Tint::Water };
 const AIR_ALIASES: [&str; 3] = ["minecraft:air", "minecraft:cave_air", "minecraft:void_air"];
 
+/// How a block takes part in 3D terrain heights. Trees and tall plants are left out of the
+/// height so forests don't turn into one-block spikes; their colour still shows from above.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Vegetation {
+    /// Counts as terrain.
+    #[default]
+    No,
+    /// Leaves, wart caps, mushroom blocks, vines, bamboo, cane, cactus...: when a column's top
+    /// block is one of these, the height drops through it to the ground.
+    Canopy,
+    /// Logs, wood, stems, hyphae, mangrove roots: skipped only below a canopy block, so log
+    /// buildings keep their height while tree trunks don't.
+    Trunk,
+}
+
+/// Classify a namespaced block name. Pure name heuristics; unknown modded blocks are terrain.
+pub fn vegetation_of(name: &str) -> Vegetation {
+    let n = name.rsplit(':').next().unwrap_or(name);
+    let n = n.split('[').next().unwrap_or(n);
+    const CANOPY: [&str; 18] = [
+        "nether_wart_block", "warped_wart_block", "shroomlight", "mushroom_stem", "bamboo",
+        "sugar_cane", "cactus", "vine", "cave_vines", "cave_vines_plant", "weeping_vines",
+        "weeping_vines_plant", "twisting_vines", "twisting_vines_plant", "azalea",
+        "flowering_azalea", "pale_hanging_moss", "cocoa",
+    ];
+    if n.ends_with("_leaves") || n.ends_with("_mushroom_block") || CANOPY.contains(&n) {
+        return Vegetation::Canopy;
+    }
+    if (n.ends_with("_log") || n.ends_with("_wood") || n.ends_with("_stem") || n.ends_with("_hyphae") || n == "mangrove_roots")
+        && !n.starts_with("stripped_")
+    {
+        return Vegetation::Trunk;
+    }
+    Vegetation::No
+}
+
 /// Name → id table for one kind of palette entry, plus the reverse list.
 #[derive(Default)]
 struct NameTable {
@@ -121,6 +157,8 @@ struct NameTable {
 pub struct Palette {
     blocks: RwLock<NameTable>,
     block_colors: Box<[OnceLock<BlockColor>]>,
+    /// Vegetation class per block id (see [`Vegetation`]), set at intern time from the name.
+    block_veg: Box<[OnceLock<Vegetation>]>,
     biomes: RwLock<NameTable>,
     biome_colors: Box<[OnceLock<BiomeColors>]>,
 }
@@ -150,6 +188,7 @@ impl Palette {
         Palette {
             blocks: RwLock::new(NameTable::default()),
             block_colors,
+            block_veg: new_slots::<Vegetation>(BLOCK_CAPACITY + 1),
             biomes: RwLock::new(NameTable::default()),
             biome_colors: new_slots::<BiomeColors>(BIOME_CAPACITY),
         }
@@ -198,7 +237,9 @@ impl Palette {
                 if t.ids.contains_key(key.as_ref()) || t.names.len() >= BLOCK_CAPACITY {
                     continue;
                 }
+                let veg = vegetation_of(&key);
                 let id = t.insert_new(key.into_owned().into());
+                let _ = pal.block_veg[id as usize].set(veg);
                 let _ = pal.block_colors[id as usize]
                     .set(BlockColor { rgba: entry.rgba, tint: entry.tint });
             }
@@ -267,6 +308,7 @@ impl Palette {
         }
         let entry = fallback::heuristic(key);
         let id = t.insert_new(key.into());
+        let _ = self.block_veg[id as usize].set(vegetation_of(key));
         let _ = self.block_colors[id as usize]
             .set(BlockColor { rgba: entry.rgba, tint: entry.tint });
         BlockId(id)
@@ -306,6 +348,12 @@ impl Palette {
         }
     }
 
+    /// Vegetation class of a block (lock-free, like [`color`](Self::color)).
+    #[inline]
+    pub fn vegetation(&self, id: BlockId) -> Vegetation {
+        self.block_veg.get(id.0 as usize).and_then(OnceLock::get).copied().unwrap_or_default()
+    }
+
     #[inline]
     pub fn biome_colors(&self, id: BiomeId) -> BiomeColors {
         match self.biome_colors.get(id.0 as usize).and_then(OnceLock::get) {
@@ -336,6 +384,22 @@ impl NameTable {
 mod tests {
     use super::*;
     use std::sync::Arc;
+
+    #[test]
+    fn vegetation_classes() {
+        assert_eq!(vegetation_of("minecraft:oak_leaves"), Vegetation::Canopy);
+        assert_eq!(vegetation_of("minecraft:red_mushroom_block"), Vegetation::Canopy);
+        assert_eq!(vegetation_of("bamboo"), Vegetation::Canopy);
+        assert_eq!(vegetation_of("minecraft:spruce_log"), Vegetation::Trunk);
+        assert_eq!(vegetation_of("minecraft:crimson_stem"), Vegetation::Trunk);
+        assert_eq!(vegetation_of("minecraft:stripped_oak_log"), Vegetation::No, "stripped logs are building material");
+        assert_eq!(vegetation_of("minecraft:stone_bricks"), Vegetation::No);
+        assert_eq!(vegetation_of("minecraft:grass_block"), Vegetation::No);
+        let p = Palette::builtin();
+        assert_eq!(p.vegetation(p.block("minecraft:birch_leaves")), Vegetation::Canopy);
+        assert_eq!(p.vegetation(p.block("minecraft:some_modded_log")), Vegetation::Trunk, "interned on miss too");
+        assert_eq!(p.vegetation(BlockId::AIR), Vegetation::No);
+    }
 
     fn file_with(blocks: &[(&str, [u8; 4], Tint)], biomes: &[(&str, BiomeColors)]) -> PaletteFile {
         PaletteFile {
