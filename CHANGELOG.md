@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.1.1] - 2026-12-01
+
+Bug fixes. **Most people only need `VibeMAP-0.1.1.jar`**: replace the old jar in `plugins/` and
+restart. The separate `vibemap-0.1.1-*` binaries are optional, for rendering without a server.
+
+### Fixed
+- Widget close and collapse buttons did nothing, and clicking a player on the map didn't follow
+  them: the map captured every press, so clicks never reached those controls.
+- `/vibemap render <world> <radius>` always failed with "missing args.x". It now renders around
+  your position, or the world spawn when run from the console.
+
+### Changed
+- README: centred hero with badges, feature grid and docs table; the plugin jar is all most
+  people need.
+
 ## [0.1.0] - 2026-12-01
 
 First public release.
