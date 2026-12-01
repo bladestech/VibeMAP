@@ -78,7 +78,11 @@ iterator/indexing helper (`LongArray<'a>`), never copied. Strings are Java "modi
 `&[u8]` with a lossless `to_str()` for the ASCII fast path.
 
 ### 4.2 `vibemap-anvil`
-- `Region::open(path)` memory-maps the file (memmap2). Parses the 8 KiB header: 1024 locations and 1024 timestamps.
+- `Region::open(path)` parses the 8 KiB header (1024 locations, 1024 timestamps) and reads chunks
+  with positioned reads; `Region::open_buffered(path, buf)` reads the whole file in one call (used for
+  full renders). No mmap: Windows can't resize a mapped file and Linux can SIGBUS when the server
+  truncates one, and the crate is `forbid(unsafe_code)`.
+- zlib/gzip inflate uses libdeflate (whole-buffer, ~1.6× faster than streaming zlib-rs on chunk data).
 - `region.timestamp(cx, cz) -> u32`, `region.chunk_present(cx, cz)`.
 - `region.read_chunk(cx, cz, &mut Decompressor, &mut Vec<u8>) -> Result<Option<()>>` decompresses into a caller-owned buffer.
 - Compression types: 1 gzip, 2 zlib, 3 none, 4 LZ4 (lz4-java `LZ4Block` framing), +128 = external `c.<x>.<z>.mcc` file. 127 (custom) → error.

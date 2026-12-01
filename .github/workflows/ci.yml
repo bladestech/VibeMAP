@@ -3,6 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -98,7 +99,50 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - run: chmod +x gradlew && ./gradlew build
         working-directory: plugin
+      - name: Check both natives are bundled
+        run: |
+          jar=$(ls plugin/build/libs/VibeMAP-*.jar | grep -v sources)
+          unzip -l "$jar" | grep -q 'natives/linux-x86_64/vibemap$'
+          unzip -l "$jar" | grep -q 'natives/windows-x86_64/vibemap.exe$'
       - uses: actions/upload-artifact@v4
         with:
           name: VibeMAP-plugin
           path: plugin/build/libs/*.jar
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test, plugin]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag must match the crate and plugin versions
+        run: |
+          tag="${GITHUB_REF_NAME#v}"
+          cargo_v=$(grep -m1 '^version = ' Cargo.toml | cut -d'"' -f2)
+          gradle_v=$(grep -m1 '^version = ' plugin/build.gradle.kts | cut -d'"' -f2)
+          echo "tag=$tag cargo=$cargo_v gradle=$gradle_v"
+          [ "$tag" = "$cargo_v" ] && [ "$tag" = "$gradle_v" ]
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - name: Assemble release files
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          mkdir out
+          cp dist/VibeMAP-plugin/VibeMAP-$v.jar out/
+          cp dist/native-linux-x86_64/vibemap out/vibemap-$v-linux-x86_64
+          cp dist/native-windows-x86_64/vibemap.exe out/vibemap-$v-windows-x86_64.exe
+          chmod +x out/vibemap-$v-linux-x86_64
+          (cd out && sha256sum * > SHA256SUMS)
+          cat out/SHA256SUMS
+      - name: Release notes from CHANGELOG.md
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          awk -v v="$v" '$0 ~ "^## \\[?"v"\\]?" {f=1; next} /^## / && f {exit} f' CHANGELOG.md > notes.md
+          test -s notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" out/* --title "VibeMAP $GITHUB_REF_NAME" --notes-file notes.md --verify-tag

@@ -592,6 +592,8 @@ function setConn(status: ConnectionStatus): void {
     connecting: 'LINKING', live: 'LIVE', static: 'STATIC', mock: 'DEMO', offline: 'OFFLINE'
   };
   text.textContent = labels[status];
+  // Only shown when something needs attention; a permanent "LIVE" badge was noise.
+  conn.hidden = status === 'live' || status === 'static' || status === 'mock';
   conn.title = status === 'mock'
     ? 'Demo mode: procedural terrain and simulated players'
     : status === 'live' ? 'Connected to the live SSE feed'

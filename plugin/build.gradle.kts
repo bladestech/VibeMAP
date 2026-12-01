@@ -8,6 +8,10 @@ group = "dev.vibemap"
 version = "0.1.0"
 description = "VibeMAP Paper plugin (vibecoded)"
 
+base {
+    archivesName = "VibeMAP"
+}
+
 java {
     toolchain {
         languageVersion = JavaLanguageVersion.of(25)

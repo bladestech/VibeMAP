@@ -255,6 +255,7 @@ body {
 }
 
 /* connection badge */
+.conn[hidden] { display: none; }
 .conn {
   display: flex; align-items: center; gap: 6px;
   padding: 0 10px; height: 28px; border-radius: 14px;
@@ -768,10 +769,21 @@ mark { background: var(--active); color: var(--grass); border-radius: 3px; paddi
      `transform`, and a filled animation would otherwise cancel the centring. */
   position: absolute; left: 0; right: 0; margin-inline: auto; width: fit-content; bottom: 16px;
   z-index: 34; height: 40px; padding: 0 16px; gap: 8px;
-  color: var(--grass); border-color: var(--border-strong);
+  /* Redstone-tinted and nearly opaque so it reads over any terrain (the plain glass
+     style disappeared against the map). Overrides .glass. */
+  color: #fff4f2; font-weight: 700;
+  background: linear-gradient(180deg, rgba(214, 58, 52, 0.94), rgba(160, 32, 30, 0.94));
+  border: 1px solid rgba(255, 140, 130, 0.65);
+  box-shadow: 0 6px 18px rgba(120, 10, 10, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  -webkit-backdrop-filter: none; backdrop-filter: none;
   animation: rise-in 0.5s var(--spring) 0.3s backwards;
 }
-.editor-enter:hover { transform: translateY(-2px); box-shadow: 0 0 18px var(--glow); }
+.editor-enter .icon { color: #fff4f2; }
+.editor-enter:hover {
+  transform: translateY(-2px);
+  background: linear-gradient(180deg, rgba(232, 72, 64, 0.97), rgba(178, 38, 34, 0.97));
+  box-shadow: 0 8px 22px rgba(150, 16, 16, 0.55), 0 0 18px rgba(255, 92, 92, 0.45), inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
 .editor-enter[hidden] { display: none; }
 
 /* ---------- editor toolbar ---------- */
