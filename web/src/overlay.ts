@@ -4,6 +4,9 @@ import { parseColor, rgba, type RGBA, clamp } from './util';
 import { iconPath2D, hasIcon } from './icons';
 import { pointInRing, distToSegment } from './geometry';
 
+/** World-edge hatch spacing in CSS px. */
+const HATCH = 10;
+
 export interface OverlayPalette {
   labelFill: string;
   labelHalo: string;
@@ -145,7 +148,10 @@ export class MarkerOverlay {
     const minX = gb.minX, maxX = gb.maxX, minZ = gb.minZ, maxZ = gb.maxZ;
     const zoom = cam.zoom;
 
-    if (!cam.mode3d) this.drawGrid(cam);
+    if (!cam.mode3d) {
+      this.drawGrid(cam);
+      this.drawWorldEdge(cam);
+    }
 
     const visible: { m: Marker; c: CachedStyle }[] = [];
     for (const m of this.items) {
@@ -216,6 +222,66 @@ export class MarkerOverlay {
     }
 
     if (this.extraDraw) this.extraDraw(ctx, cam);
+  }
+
+  private hatch: { color: string; pattern: CanvasPattern } | null = null;
+
+  /** Outside the rendered world: a faint hatch that moves with the map, an inner
+   *  shadow and a hairline, so the void reads as the map's edge, not a failed tile. */
+  private drawWorldEdge(cam: Camera): void {
+    const b = cam.bounds;
+    if (!b) return;
+    const ctx = this.ctx;
+    const x0 = cam.worldToScreenX(b.minX), x1 = cam.worldToScreenX(b.maxX);
+    const y0 = cam.worldToScreenY(b.minZ), y1 = cam.worldToScreenY(b.maxZ);
+    if (x0 <= 0 && y0 <= 0 && x1 >= this.width && y1 >= this.height) return;
+
+    const color = this.palette.labelFill;
+    if (!this.hatch || this.hatch.color !== color) {
+      const c = document.createElement('canvas');
+      const n = HATCH * this.dpr;
+      c.width = n; c.height = n;
+      const g = c.getContext('2d')!;
+      g.strokeStyle = color;
+      g.lineWidth = this.dpr;
+      g.beginPath();
+      // Two segments so the diagonal stays continuous across pattern tiles.
+      g.moveTo(0, n); g.lineTo(n, 0);
+      g.moveTo(-n / 2, n / 2); g.lineTo(n / 2, -n / 2);
+      g.moveTo(n / 2, n * 1.5); g.lineTo(n * 1.5, n / 2);
+      g.stroke();
+      this.hatch = { color, pattern: ctx.createPattern(c, 'repeat')! };
+    }
+    const pat = this.hatch.pattern;
+    // Anchor to the world origin so the hatch pans with the map; undo the dpr scale.
+    const ox = ((x0 % HATCH) + HATCH) % HATCH, oy = ((y0 % HATCH) + HATCH) % HATCH;
+    pat.setTransform(new DOMMatrix().translate(ox, oy).scale(1 / this.dpr));
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, 0, this.width, this.height);
+    ctx.rect(x0, y0, x1 - x0, y1 - y0);
+    ctx.globalAlpha = 0.07;
+    ctx.fillStyle = pat;
+    ctx.fill('evenodd');
+
+    // Inner shadow: dark band just outside the edge fading into the void.
+    ctx.globalAlpha = 1;
+    ctx.clip('evenodd');
+    ctx.shadowColor = 'rgba(0,0,0,0.35)';
+    ctx.shadowBlur = 16;
+    ctx.strokeStyle = 'rgba(0,0,0,0.22)';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(x0 - 3, y0 - 3, x1 - x0 + 6, y1 - y0 + 6);
+    ctx.restore();
+
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1;
+    ctx.setLineDash([6, 4]);
+    ctx.strokeRect(Math.round(x0) - 0.5, Math.round(y0) - 0.5, Math.round(x1 - x0) + 1, Math.round(y1 - y0) + 1);
+    ctx.restore();
   }
 
   private drawGrid(cam: Camera): void {
