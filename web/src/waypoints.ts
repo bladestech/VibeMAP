@@ -1,7 +1,7 @@
 import type { Camera } from './camera';
 import type { Waypoint, HashPin, Pos } from './types';
 import { el, uid, storageGet, storageSet, cssVar, parseColor, rgba, formatInt } from './util';
-import { iconSvg, iconPath2D, MARKER_ICONS, hasIcon } from './icons';
+import { iconSvg, drawIcon, MARKER_ICONS, hasIcon } from './icons';
 import { toast, closeAnimated } from './ui';
 import { panelHead, emptyState, dimension } from './panels';
 
@@ -277,13 +277,12 @@ export class Waypoints {
     ctx.lineWidth = 2;
     ctx.strokeStyle = 'rgba(10,14,12,0.85)';
     ctx.stroke();
-    const paths = iconPath2D(icon);
     const gs = (r * 1.1) / 24;
     ctx.translate(sx - r * 0.55, cy - r * 0.55);
     ctx.scale(gs, gs);
-    ctx.lineWidth = 2.6; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.lineWidth = 2.4; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     ctx.strokeStyle = 'rgba(10,14,12,0.92)';
-    for (const p of paths) ctx.stroke(p);
+    drawIcon(ctx, icon);
     ctx.restore();
     if (label && cam.scale > 0.4) {
       ctx.save();

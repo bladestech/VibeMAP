@@ -1,7 +1,7 @@
 import type { Camera } from './camera';
 import type { Marker, Pos } from './types';
 import { parseColor, rgba, type RGBA, clamp } from './util';
-import { iconPath2D, hasIcon } from './icons';
+import { drawIcon, hasIcon } from './icons';
 import { pointInRing, distToSegment } from './geometry';
 
 /** World-edge hatch spacing in CSS px. */
@@ -414,15 +414,14 @@ export class MarkerOverlay {
     ctx.strokeStyle = this.palette.pointRing;
     ctx.stroke();
     const iconName = m.icon && hasIcon(m.icon) ? m.icon : 'pin';
-    const paths = iconPath2D(iconName);
     const gs = (r * 1.15) / 24;
     ctx.save();
     ctx.translate(sx - r * 0.575, sy - r * 0.575);
     ctx.scale(gs, gs);
-    ctx.lineWidth = 2.6;
+    ctx.lineWidth = 2.4;
     ctx.lineCap = 'round'; ctx.lineJoin = 'round';
     ctx.strokeStyle = this.palette.glyph;
-    for (const p of paths) ctx.stroke(p);
+    drawIcon(ctx, iconName);
     ctx.restore();
     ctx.globalAlpha = 1;
   }

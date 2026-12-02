@@ -316,7 +316,7 @@ back to a pin.
 `mountain` `move` `mushroom` `orbit` `palette` `pickaxe` `pin` `plus` `polygon` `portal` `rect`
 `redo` `road` `ruler` `search` `settings` `shield` `sidebar` `skull` `snowflake` `sparkle`
 `star` `sun` `sword` `target` `tent` `tower` `trash` `treasure` `tree` `undo` `users` `vertex`
-`volcano` `waypoint` `wheat` `wifi` `wind` `x` `zap`
+`volcano` `waypoint` `wheat` `widgets` `wifi` `wind` `x` `zap`
 
 The demo map shows many of them: <https://bladestech.github.io/VibeMAP/>.
 

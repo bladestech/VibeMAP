@@ -14,6 +14,10 @@
   plugins. Choices are saved. `widgets.clock` and `widgets.weather` in `config.yml` now only say
   whether those widgets are offered.
 
+- **New icons.** Every icon was redrawn as one consistent set: lighter strokes, softer shapes, a
+  faint two-tone fill, and clearer map symbols (castle, tower, sword, pickaxe, portal, fish and
+  more). Icon names are unchanged, so plugins keep working.
+
 ### Added
 - `/vibemap editor [name]` works from the server console: it prints a code and the page to enter
   it on, and edits are credited to `name` (`Console` by default).
