@@ -427,12 +427,33 @@ export class MarkerOverlay {
     ctx.globalAlpha = 1;
   }
 
+  private hitOrder: Marker[] = [];
+  private hitOrderFor: Marker[] | null = null;
+
+  /** Click priority: points, then lines and outlines, then filled areas, so a marker inside
+   *  an area stays clickable. Cached until `items` is replaced. */
+  private ordered(): Marker[] {
+    if (this.hitOrderFor === this.items) return this.hitOrder;
+    const rank = (m: Marker): number => m.type === 'point' ? 0 : m.type === 'polyline' ? 1
+      : m.type === 'circle' && !cached(m).fill ? 1 : 2;
+    const area = (m: Marker): number => { const b = cached(m).bbox; return (b[2] - b[0]) * (b[3] - b[1]); };
+    // Areas: the smallest first (a claim inside a realm must stay clickable; the realm is
+    // reachable everywhere else). Points and lines: the topmost first.
+    this.hitOrder = [...this.items].sort((a, b) => {
+      const r = rank(a) - rank(b);
+      if (r) return r;
+      return rank(a) === 2 ? area(a) - area(b) || cached(b).z - cached(a).z
+        : cached(b).z - cached(a).z;
+    });
+    this.hitOrderFor = this.items;
+    return this.hitOrder;
+  }
+
   hitTest(sx: number, sy: number, cam: Camera): Marker | null {
     const s = cam.scale;
     const w = cam.screenToWorld(sx, sy);
     const wx = w.x, wz = w.z;
-    const sorted = [...this.items].sort((a, b) => cached(b).z - cached(a).z);
-    for (const m of sorted) {
+    for (const m of this.ordered()) {
       const c = cached(m);
       if (cam.zoom < c.minZoom || cam.zoom > c.maxZoom) continue;
       const [bx0, bz0, bx1, bz1] = c.bbox;

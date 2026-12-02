@@ -32,7 +32,7 @@ export class Popup {
   show(marker: Marker, anchor: Pos): void {
     this.hide(true);
     this.anchor = anchor;
-    const node = el('div', 'popup glass');
+    const node = el('div', 'popup glass glass-dense');
     node.setAttribute('role', 'dialog');
     node.setAttribute('aria-label', marker.label ?? 'Marker details');
     const inner = el('div', 'popup-inner');
@@ -49,12 +49,13 @@ export class Popup {
     badge.innerHTML = iconSvg(ic, 15);
     head.appendChild(badge);
     const title = el('div', 'popup-title');
-    title.textContent = marker.label || 'Marker';
+    // Unlabelled markers (survey stakes, plugin dots) use their tooltip as the title.
+    title.textContent = marker.label || marker.tooltip || 'Marker';
     head.appendChild(title);
     head.appendChild(close);
     inner.appendChild(head);
 
-    const hasBody = !!(marker.popup && marker.popup.length) || !!(marker.tooltip && marker.tooltip !== marker.label);
+    const hasBody = !!(marker.popup && marker.popup.length) || !!(marker.label && marker.tooltip && marker.tooltip !== marker.label);
     if (hasBody) {
       const content = el('div', 'popup-content');
       if (marker.popup && marker.popup.length) content.appendChild(renderRichText(marker.popup));

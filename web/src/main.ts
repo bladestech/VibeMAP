@@ -347,13 +347,19 @@ function hashString(): string {
 
 const writeHash = (() => {
   let lastWrite = 0;
-  return () => {
-    if (!world) return;
-    const now = performance.now();
-    if (now - lastWrite < 800) return;
-    lastWrite = now;
+  let trailing: ReturnType<typeof setTimeout> | undefined;
+  const write = (): void => {
+    lastWrite = performance.now();
     const h = hashString();
     if (location.hash !== h) history.replaceState(null, '', h);
+  };
+  // Throttled, but the last call always lands: leaving 3D used to leave a stale `3d=`
+  // in the URL because the final write fell inside the throttle window.
+  return () => {
+    if (!world) return;
+    const wait = 800 - (performance.now() - lastWrite);
+    if (wait <= 0) { clearTimeout(trailing); trailing = undefined; write(); return; }
+    if (trailing === undefined) trailing = setTimeout(() => { trailing = undefined; write(); }, wait);
   };
 })();
 
@@ -756,7 +762,9 @@ const input = new Input(map, cam, {
     closeWorldMenu();
     if (editor.active && !cam.mode3d && editor.tool === 'select' && editor.clickSelect(sx, sy)) return;
     const hit = overlay.hitTest(sx, sy, cam);
-    if (hit) popup.show(hit, markerAnchor(hit));
+    // Points anchor on themselves; areas and lines open where they were clicked (a big
+    // area's centroid can be far away, even off-screen).
+    if (hit) popup.show(hit, hit.type === 'point' ? markerAnchor(hit) : cam.screenToWorld(sx, sy));
     else popup.hide();
   },
   hover(sx, sy) {
@@ -786,7 +794,7 @@ const input = new Input(map, cam, {
 });
 input.setGesture(gesture);
 // Dev-server only (stripped from production builds): lets tests read camera/editor state.
-if (import.meta.env.DEV) (window as unknown as { vm: unknown }).vm = { cam, editor, measure, particles };
+if (import.meta.env.DEV) (window as unknown as { vm: unknown }).vm = { cam, editor, measure, particles, overlay, popup };
 
 navbar.querySelector('.nav-search')!.addEventListener('click', () => search.open());
 navbar.querySelector('.nav-measure')!.addEventListener('click', () => {
