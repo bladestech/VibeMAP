@@ -178,7 +178,7 @@ Daemon → plugin:
 - Natives are bundled at `natives/{windows-x86_64/vibemap.exe, linux-x86_64/vibemap}`, extracted to the data folder (by hash), spawned, and supervised with exponential-backoff restarts.
 - Dirty events: block place/break/burn/explode/fade/form/grow/spread, pistons, structure grow, fluid flow, entity change block, chunk populate/generate. Collected into a concurrent set and flushed every 1 s.
 - Commands: `/vibemap render <world> [radius]`, `/vibemap status`, `/vibemap pause|resume`, `/vibemap reload`.
-- **Public API** (`VibeMapAPI` via Bukkit `ServicesManager`): builders for layers, categories, markers (point/area/line/circle/rect) and widgets. Calls are thread-safe and coalesced into `markers` ops.
+- **Public API** (`plugin/api`, its own Gradle module published on JitPack as `vibemap-api` and bundled into the plugin jar; guide in [docs/API.md](docs/API.md); `VibeMapAPI` via Bukkit `ServicesManager`): builders for layers, categories, markers (point/area/line/circle/rect) and widgets. Calls are thread-safe and coalesced into `markers` ops.
 - Palette export on first start (and when the server version changes): `palette.json` from map colours + biome registry.
 
 ## 7. Performance principles

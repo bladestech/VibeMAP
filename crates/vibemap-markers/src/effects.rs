@@ -401,7 +401,7 @@ mod tests {
     /// The JSON the Java builders emit (plugin EffectJsonTest) must parse and validate here.
     #[test]
     fn java_wire_format_parses() {
-        let java = include_str!("../../../plugin/src/test/java/dev/vibemap/api/EffectJsonTest.java");
+        let java = include_str!("../../../plugin/api/src/test/java/dev/vibemap/api/EffectJsonTest.java");
         let mut found = 0;
         for name in ["FIELD", "EMITTER", "PATH"] {
             let start = java.find(&format!("static final String {name} = \"\"\"")).expect("constant") ;

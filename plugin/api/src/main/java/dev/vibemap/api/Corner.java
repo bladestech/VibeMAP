@@ -4,7 +4,14 @@ import java.util.Locale;
 
 /** Screen corner used to anchor a {@link WidgetBuilder widget}. */
 public enum Corner {
-    TOP_LEFT, TOP_RIGHT, BOTTOM_LEFT, BOTTOM_RIGHT;
+    /** Top-left, under the navbar and right of the sidebar. */
+    TOP_LEFT,
+    /** Top-right, under the navbar. */
+    TOP_RIGHT,
+    /** Bottom-left, above the coordinates bar. */
+    BOTTOM_LEFT,
+    /** Bottom-right, above the overview map. */
+    BOTTOM_RIGHT;
 
     /** @return the snake_case name used on the wire */
     String json() {

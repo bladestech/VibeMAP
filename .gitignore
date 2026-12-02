@@ -20,3 +20,7 @@
 /web/probe.mjs
 /web/r3test.mjs
 /web/.r3c.log
+
+# Gradle output of every plugin module
+plugin/**/build/
+plugin/.gradle/

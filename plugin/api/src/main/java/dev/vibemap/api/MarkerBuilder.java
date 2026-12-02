@@ -175,6 +175,9 @@ public final class MarkerBuilder {
     }
 
     /**
+     * Zoom is log2(screen pixels per block): 0 = 1 pixel per block, positive = zoomed in,
+     * negative = zoomed out. Use this to hide small markers when the map is zoomed far out.
+     *
      * @param zoom the marker is hidden when the map zoom is below this scale
      * @return this
      */
@@ -184,6 +187,8 @@ public final class MarkerBuilder {
     }
 
     /**
+     * Zoom is log2(screen pixels per block), as for {@link #minZoom(float)}.
+     *
      * @param zoom the marker is hidden when the map zoom is above this scale
      * @return this
      */

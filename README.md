@@ -153,15 +153,22 @@ updates need neither: changed chunks re-render on their own.
 
 ## For plugin developers
 
+Add the API from [JitPack](https://jitpack.io/#bladestech/VibeMAP) as a compile-only dependency:
+
+```kotlin
+repositories { maven("https://jitpack.io") }
+dependencies { compileOnly("com.github.bladestech.VibeMAP:vibemap-api:v0.3.0") }
+```
+
 ```java
 VibeMapAPI api = VibeMapAPI.get().forPlugin(this);
 MapLayer towns = api.layer("towns").label("Towns").world("world").update();
 towns.point("spawn", 0, 0).label("Spawn").tooltip("The hub").update();
 ```
 
-Everything a plugin creates is removed when it disables. The `dev.vibemap.api` package has
-layers, categories, shapes, widgets and [particle effects](docs/EFFECTS.md): flow fields,
-emitters and paths for wind, pollution, trade routes or anything else that moves.
+Layers, categories, markers, popups, widgets and [particle effects](docs/EFFECTS.md) are all
+declarative, thread-safe and removed automatically when your plugin disables. The
+**[API guide](docs/API.md)** covers setup, every builder and a complete example.
 
 ## Documentation
 
@@ -171,7 +178,7 @@ emitters and paths for wind, pollution, trade routes or anything else that moves
 | [Commands and permissions](#commands-and-permissions) | [Admin editor](docs/EDITOR.md) |
 | [Public servers](#running-it-on-a-public-server) and [security](SECURITY.md) | [3D terrain](docs/TERRAIN3D.md) |
 | [Changelog](CHANGELOG.md) | [Benchmarks](bench/RESULTS.md) |
-| [Particle effects API](docs/EFFECTS.md) | |
+| [Plugin API guide](docs/API.md) | [Particle effects API](docs/EFFECTS.md) |
 
 <details>
 <summary><b>Building from source</b></summary>

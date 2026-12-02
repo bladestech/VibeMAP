@@ -18,6 +18,8 @@ merged, and a field update with the same grid keeps its particles moving smoothl
 
 ## Java API
 
+Setup (JitPack dependency, `paper-plugin.yml`) is in the [API guide](API.md#setup).
+
 ```java
 VibeMapAPI api = VibeMapAPI.get().forPlugin(this);
 
@@ -66,7 +68,7 @@ disables, as with layers and widgets.
 | --- | --- |
 | `label(text)` | Name in the map's Effects panel |
 | `defaultVisible(bool)` | Whether it starts on for viewers (they can switch each effect) |
-| `zoomRange(min, max)` | Only drawn within this zoom, on the same scale as marker styles |
+| `zoomRange(min, max)` | Only drawn within this zoom. Zoom is log2(pixels per block): 0 = 1 px per block, 2 = zoomed in 4×, -2 = zoomed out 4× |
 | `color(hex)` | One colour, `#rrggbb` or `#rrggbbaa` |
 | `colorStop(at, hex)` | Colour ramp: fields by speed (blocks/s), emitters by age (0 to 1), paths by position along the path (0 to 1). Up to 16 stops, ascending |
 | `size(px)` | Particle width in screen pixels |

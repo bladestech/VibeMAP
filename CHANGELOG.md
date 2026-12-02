@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### For plugin developers
+- The plugin API is published on JitPack as `com.github.bladestech.VibeMAP:vibemap-api`
+  (compile-only), starting with the next release. It lives in its own Gradle module
+  (`plugin/api`) and is still bundled into the plugin jar, so servers install one jar as before.
+- New [API guide](docs/API.md): setup for Gradle and Maven, declaring the dependency,
+  ownership, threading and lifecycle, every builder, icons, limits and a complete example.
+- Fixed the zoom-range docs: zoom is log2(pixels per block), so positive means zoomed in.
+
 ## [0.2.0] - 2026-12-02
 
 A redesigned map UI and particle effects for plugins. **Most people only need

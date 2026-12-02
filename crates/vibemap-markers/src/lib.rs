@@ -37,7 +37,8 @@ pub struct Style {
     pub fill: Option<Color>,
     pub fill_opacity: Option<f32>,
     pub z_index: i32,
-    /// Visible only when the map zoom (lod scale, 0 = 1 block/px, negative = zoomed in) is within range.
+    /// Visible only when the map zoom is within range. Zoom is log2(screen pixels per block):
+    /// 0 = 1 px per block, positive = zoomed in, negative = zoomed out.
     pub min_zoom: Option<f32>,
     pub max_zoom: Option<f32>,
 }

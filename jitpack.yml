@@ -1,0 +1,8 @@
+# JitPack builds the public plugin API (plugin/api) for addons:
+#   compileOnly("com.github.bladestech.VibeMAP:vibemap-api:<tag>")
+# JitPack's default JDK is too old for Gradle 9 and Java 25, so install one with SDKMAN.
+before_install:
+  - sdk install java 25-open
+  - sdk use java 25-open
+install:
+  - cd plugin && chmod +x gradlew && ./gradlew :api:publishToMavenLocal -x test --no-daemon --console=plain

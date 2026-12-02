@@ -25,6 +25,8 @@ repositories {
 }
 
 dependencies {
+    // The public API lives in its own module (published for addons) and is bundled into the jar.
+    implementation(project(":api"))
     compileOnly("io.papermc.paper:paper-api:26.1.2.build.74-stable")
     // Paper ships Gson at runtime, so it is not shaded.
     compileOnly("com.google.code.gson:gson:2.13.1")
@@ -42,6 +44,17 @@ tasks.withType<JavaCompile>().configureEach {
 
 tasks.test {
     useJUnitPlatform()
+}
+
+// Bundle the API classes: the plugin jar is what servers install, and addons compile against
+// the separately published vibemap-api artifact.
+evaluationDependsOn(":api")
+val apiJar = project(":api").tasks.named<Jar>("jar")
+tasks.jar {
+    dependsOn(apiJar)
+    from(apiJar.map { zipTree(it.archiveFile) }) {
+        exclude("META-INF/MANIFEST.MF")
+    }
 }
 
 // Natives are produced by CI into plugin/natives/<os>-x86_64/<binary>. Copy them into the jar when present.

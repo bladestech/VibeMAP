@@ -66,8 +66,9 @@ public abstract class EffectBuilder<B extends EffectBuilder<B>> {
     }
 
     /**
-     * Shows the effect only within a zoom range (same scale as marker styles: 0 = 1 block per
-     * pixel, negative = zoomed in).
+     * Shows the effect only within a zoom range, on the same scale as marker styles: zoom is
+     * log2(screen pixels per block), so 0 = 1 pixel per block, 2 = 4 pixels per block (zoomed in)
+     * and -2 = 4 blocks per pixel (zoomed out).
      *
      * @param min lowest zoom, inclusive
      * @param max highest zoom, inclusive
