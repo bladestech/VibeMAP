@@ -15,7 +15,7 @@ export interface WaypointHost {
   copy(text: string): void;
 }
 
-const COLORS = ['#f5a623', '#6fd44f', '#4fd6e0', '#e5484d', '#c678dd', '#5c9dff'];
+const COLORS = ['#f5a623', '#34d562', '#4fd6e0', '#e5484d', '#c678dd', '#5c9dff'];
 const KEY = 'vibemap.waypoints';
 
 /** Personal waypoints in localStorage: list, editor, share links, map pins. */

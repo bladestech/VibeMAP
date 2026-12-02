@@ -545,7 +545,7 @@ export class EditorController {
 
   // ---------- commits ----------
   private defaultStyle(): Style {
-    return { stroke: '#6fd44f', stroke_width: 2, stroke_opacity: 1, fill: '#6fd44f', fill_opacity: 0.18, z_index: 10 };
+    return { stroke: '#34d562', stroke_width: 2, stroke_opacity: 1, fill: '#34d562', fill_opacity: 0.18, z_index: 10 };
   }
 
   private newMarker(partial: Partial<Marker> & { type: Marker['type'] }): Marker {
@@ -954,7 +954,7 @@ export class EditorController {
   // ---------- rendering (extra overlay pass) ----------
   drawExtra(ctx: CanvasRenderingContext2D, cam: Camera): void {
     if (!this.active) return;
-    const grass = cssVar('--grass') || '#6fd44f';
+    const grass = cssVar('--grass') || '#34d562';
     const amber = cssVar('--amber') || '#f5a623';
     const diamond = cssVar('--diamond') || '#4fd6e0';
     const red = cssVar('--redstone') || '#e5484d';

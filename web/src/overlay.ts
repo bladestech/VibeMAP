@@ -392,7 +392,7 @@ export class MarkerOverlay {
     const sx = pr.x, sy = pr.y;
     const dim = (cam.occluded(m.pos.x, m.pos.z) ? 0.3 : 1) * vis;
     const hovered = m.id === this.hoverId;
-    const fill = c.fill ?? parseColor('#6fd44f')!;
+    const fill = c.fill ?? parseColor('#34d562')!;
     const small = !m.label && (m.icon === 'target' || c.z <= 2);
     ctx.globalAlpha = dim;
     if (small) {

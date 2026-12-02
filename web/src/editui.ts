@@ -15,7 +15,7 @@ const TOOLS: { tool: Tool; icon: string; label: string; key: string }[] = [
   { tool: 'point', icon: 'pin', label: 'Place marker', key: 'M' }
 ];
 
-const SWATCHES = ['#6fd44f', '#4fd6e0', '#f5a623', '#e5484d', '#c678dd', '#5c9dff', '#ffffff', '#9aa79d'];
+const SWATCHES = ['#34d562', '#4fd6e0', '#f5a623', '#e5484d', '#c678dd', '#5c9dff', '#ffffff', '#9aa79d'];
 
 /** All editor chrome: toolbar, login, layer manager, property sheet, dialogs. */
 export class EditorUI {
@@ -261,7 +261,7 @@ export class EditorUI {
     addBtn.addEventListener('click', () => {
       const label = nameInput.value.trim();
       if (!label) { toast('Name the layer first', 'info'); return; }
-      this.editor.createLayer(label, parentSel.value || null, '#6fd44f');
+      this.editor.createLayer(label, parentSel.value || null, '#34d562');
       nameInput.value = '';
       rebuild();
       this.syncToolbar();
@@ -451,7 +451,7 @@ export class EditorUI {
 
     const strokeRow = el('div', 'style-row');
     strokeRow.appendChild(el('span', 'style-name')).textContent = 'Stroke';
-    const strokeColor = el('input', 'color-input', { type: 'color', value: this.hex6(s.stroke ?? '#6fd44f') });
+    const strokeColor = el('input', 'color-input', { type: 'color', value: this.hex6(s.stroke ?? '#34d562') });
     strokeColor.setAttribute('aria-label', 'Stroke colour');
     strokeColor.addEventListener('change', () => this.patchStyle({ stroke: strokeColor.value }));
     strokeRow.appendChild(strokeColor);
@@ -468,7 +468,7 @@ export class EditorUI {
     if (!isLine) {
       const fillRow = el('div', 'style-row');
       fillRow.appendChild(el('span', 'style-name')).textContent = 'Fill';
-      const fillColor = el('input', 'color-input', { type: 'color', value: this.hex6(s.fill ?? '#6fd44f') });
+      const fillColor = el('input', 'color-input', { type: 'color', value: this.hex6(s.fill ?? '#34d562') });
       fillColor.setAttribute('aria-label', 'Fill colour');
       fillColor.addEventListener('change', () => this.patchStyle({ fill: fillColor.value }));
       fillRow.appendChild(fillColor);
@@ -496,7 +496,7 @@ export class EditorUI {
 
   private hex6(c: string): string {
     const p = parseColor(c);
-    if (!p) return '#6fd44f';
+    if (!p) return '#34d562';
     const h = (n: number) => Math.round(n).toString(16).padStart(2, '0');
     return `#${h(p[0])}${h(p[1])}${h(p[2])}`;
   }
