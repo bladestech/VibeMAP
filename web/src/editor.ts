@@ -111,10 +111,15 @@ export class EditorController {
   get canRedo(): boolean { return this.redoStack.length > 0; }
   get drawing(): boolean { return this.draft !== null; }
 
+  /** Why the last login failed, for the login dialog. */
+  lastError: string | null = null;
+
   // ---------- session ----------
-  async login(token: string): Promise<boolean> {
+  /** `quiet` = the caller shows the error itself (the login dialog). */
+  async login(token: string, quiet = false): Promise<boolean> {
     const api = this.host.editorApi();
-    if (!api) { toast('Editor unavailable on this server', 'x'); return false; }
+    this.lastError = null;
+    if (!api) { this.lastError = 'The editor is not enabled on this server.'; if (!quiet) toast(this.lastError, 'x'); return false; }
     try {
       const r = await api.login(token.trim());
       this.session = { token: r.session, player: r.player, expires: r.expires_at };
@@ -124,7 +129,11 @@ export class EditorController {
       toast(`Editing as ${r.player}`, 'edit');
       return true;
     } catch (e) {
-      toast(`Login failed: ${(e as Error).message}`, 'x');
+      const msg = (e as Error).message;
+      this.lastError = /expired|invalid/i.test(msg)
+        ? 'That code is wrong, already used or expired. Run /vibemap editor for a new one.'
+        : /too many/i.test(msg) ? 'Too many failed logins. Wait a minute and try again.' : `Login failed: ${msg}`;
+      if (!quiet) toast(this.lastError, 'x');
       return false;
     }
   }

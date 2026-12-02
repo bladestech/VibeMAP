@@ -27,13 +27,15 @@ import org.bukkit.configuration.file.FileConfiguration;
  * @param defaultWorld    world shown first, or empty
  * @param binaryOverride  development path to a daemon binary, or empty
  * @param publicUrl       public base URL for editor links (web.public-url), or empty
+ * @param editorLoginMinutes lifetime of editor login codes (web.editor-login-minutes, 1-60)
  */
 public record Settings(
         String bind, int port, String mode, Object worlds, String outDir, int renderThreads, int maxLod,
         String format, boolean downloadClient, boolean hideInvisible, boolean hideSpectators,
         boolean clockWidget, boolean weatherWidget, String uiTitle, JsonObject branding, String defaultWorld,
         String binaryOverride,
-        String publicUrl) {
+        String publicUrl,
+        int editorLoginMinutes) {
 
     /**
      * Reads the settings, applying defaults for missing keys.
@@ -65,7 +67,8 @@ public record Settings(
                 branding(c),
                 c.getString("ui.default-world", ""),
                 c.getString("daemon.binary-override", ""),
-                c.getString("web.public-url", "").trim());
+                c.getString("web.public-url", "").trim(),
+                Math.max(1, Math.min(60, c.getInt("web.editor-login-minutes", 5))));
     }
 
     /**

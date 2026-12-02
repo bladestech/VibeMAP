@@ -1,5 +1,18 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- **The editor moved to its own page with a login.** The public map no longer shows an Edit
+  button. Editors go to `<map>/editor`, which asks for a login code. `/vibemap editor` gives a
+  clickable link and the same code to type (`XXXX-XXXX-XXXX`). Old `#editor=` links no longer work.
+- Login codes expire after 5 minutes instead of 10, set with `web.editor-login-minutes`, and work
+  once. Failed logins are rate-limited.
+
+### Added
+- `/vibemap editor [name]` works from the server console: it prints a code and the page to enter
+  it on, and edits are credited to `name` (`Console` by default).
+
 ## [0.2.2] - 2026-12-02
 
 Your server's branding on the map, progress for full renders, a pause switch, and a working

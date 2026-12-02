@@ -57,8 +57,11 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
     private final Set<Long> quietOnSuccess = ConcurrentHashMap.newKeySet();
     /** Tile updates paused with /vibemap pause; remembered across restarts in {@code paused}. */
     private volatile boolean paused;
-    /** Players waiting for an editor login link, by command id. */
-    private final Map<Long, Player> pendingEditorLinks = new ConcurrentHashMap<>();
+    /** Who asked for an editor login, and the name it is for, by command id. */
+    private record EditorRequest(CommandSender sender, String name) {
+    }
+
+    private final Map<Long, EditorRequest> pendingEditorLinks = new ConcurrentHashMap<>();
     private final AtomicLong nextCommandId = new AtomicLong(1);
     private final CompletableFuture<Void> paletteReady = new CompletableFuture<>();
     private final Set<String> builtinWidgetIds = new HashSet<>();
@@ -99,13 +102,18 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
         @Override
         public void onReply(long id, boolean ok, String message) {
             runOnMain(() -> {
-                Player editorPlayer = pendingEditorLinks.remove(id);
-                if (editorPlayer != null) {
-                    // The message is the login URL. It is shown only to the player who asked.
-                    if (ok) {
-                        editorPlayer.sendMessage(EditorLink.message(message));
+                EditorRequest editor = pendingEditorLinks.remove(id);
+                if (editor != null) {
+                    // The login is shown only to whoever asked.
+                    EditorLink link = ok ? EditorLink.parse(message) : null;
+                    if (link == null) {
+                        editor.sender().sendMessage("[VibeMAP] error: " + (ok ? "unexpected reply from the daemon" : message));
+                    } else if (editor.sender() instanceof Player p) {
+                        p.sendMessage(link.message());
                     } else {
-                        editorPlayer.sendMessage("[VibeMAP] error: " + message);
+                        for (String line : link.consoleLines(editor.name())) {
+                            editor.sender().sendMessage("[VibeMAP] " + line);
+                        }
                     }
                     return;
                 }
@@ -237,6 +245,7 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
         String palette = getDataFolder().toPath().resolve("palette.json").toAbsolutePath().toString();
         JsonObject h = Protocol.hello(VERSION, settings.outDir(), settings.bind(), settings.port(), settings.mode(),
                 palette, worlds, settings.ui(), settings.renderThreads(), settings.publicUrl());
+        h.getAsJsonObject("web").addProperty("editor_login_minutes", settings.editorLoginMinutes());
         if (paused) {
             h.addProperty("paused", true);
         }
@@ -513,10 +522,21 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
                 + " settings after the daemon restarts");
     }
 
-    /** Asks the daemon for a one-time editor login link for {@code s}, a player. */
-    void commandEditor(CommandSender s) {
-        if (!(s instanceof Player player)) {
-            reply(s, "only players can open the editor");
+    /**
+     * Asks the daemon for a one-time editor login. Players always log in as themselves; the
+     * console (or a command block) names who the edits are credited to, "Console" by default.
+     *
+     * @param name the name to log in as, or null
+     */
+    void commandEditor(CommandSender s, String name) {
+        Player player = s instanceof Player p ? p : null;
+        if (player != null && name != null && !name.equals(player.getName())) {
+            reply(s, "players log in as themselves; only the console can choose a name");
+            return;
+        }
+        String as = player != null ? player.getName() : (name == null ? "Console" : name);
+        if (!as.matches("[A-Za-z0-9_.-]{1,32}")) {
+            reply(s, "names are 1-32 letters, digits, '_', '.' or '-'");
             return;
         }
         if (!daemon.isConnected()) {
@@ -524,12 +544,14 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
             return;
         }
         JsonObject args = new JsonObject();
-        args.addProperty("player", player.getName());
-        args.addProperty("uuid", player.getUniqueId().toString());
+        args.addProperty("player", as);
+        if (player != null) {
+            args.addProperty("uuid", player.getUniqueId().toString());
+        }
         long id = nextCommandId.getAndIncrement();
-        pendingEditorLinks.put(id, player);
+        pendingEditorLinks.put(id, new EditorRequest(s, as));
         daemon.send(Protocol.command(id, "editor_link", args));
-        reply(s, "preparing your editor link...");
+        reply(s, "preparing an editor login...");
     }
 
     private void sendCommand(CommandSender s, String cmd, JsonObject args) {

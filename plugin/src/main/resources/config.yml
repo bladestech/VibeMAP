@@ -15,6 +15,9 @@ web:
   # Public base URL of the map, used for /vibemap editor links, for example https://map.example.net/
   # Empty = the daemon's own address (fine on a LAN or localhost; set it behind a proxy or public host).
   public-url: ""
+  # The map editor lives at <map address>/editor and needs a login: run /vibemap editor (in game,
+  # or /vibemap editor <name> from the console) for a one-time code. Minutes a code stays valid.
+  editor-login-minutes: 5
 
 # Worlds to render and show. "*" means every loaded world, or list names explicitly, for example:
 # worlds:

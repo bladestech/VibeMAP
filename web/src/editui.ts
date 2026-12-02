@@ -56,7 +56,7 @@ export class EditorUI {
       if (/demo/i.test(text)) {
         b.dataset.demo = '';
         b.setAttribute('aria-label', 'Enter the map editor (demo)');
-        b.title = 'Enter the map editor (demo: any token works)';
+        b.title = 'Enter the map editor (demo: any code works)';
       }
       label.textContent = 'Edit';
     });
@@ -213,24 +213,45 @@ export class EditorUI {
   }
 
   // ---------- login ----------
-  openLogin(): void {
+  /**
+   * The editor login: a one-time code from `/vibemap editor`. `demo` = the mock backend, where
+   * any code works.
+   */
+  openLogin(demo = false): void {
     const api = this.editor;
-    const body = el('div', 'modal-body');
-    body.appendChild(el('p', 'modal-text')).textContent =
-      'Paste the one-time editor token from the server console (or /vibemap editor token). In demo mode any token works.';
-    const input = el('input', 'field-input', { type: 'password', placeholder: 'Editor token', 'aria-label': 'Editor token', autocomplete: 'off' });
+    const body = el('div', 'modal-body login-body');
+    body.appendChild(el('p', 'modal-text')).textContent = demo
+      ? 'Demo mode: type any code to try the editor. On a real server, admins get a code with /vibemap editor.'
+      : 'Run /vibemap editor in game (or /vibemap editor <name> from the console) and enter the code it gives you, or open its link. Each code works once and expires after a few minutes.';
+    const input = el('input', 'field-input login-code', {
+      type: 'text', placeholder: 'XXXX-XXXX-XXXX', 'aria-label': 'Login code', autocomplete: 'one-time-code',
+      autocapitalize: 'characters', spellcheck: 'false', maxlength: '16', inputmode: 'text'
+    });
+    // Group as XXXX-XXXX-XXXX while typing; the server also accepts any spacing and case.
+    input.addEventListener('input', () => {
+      if (demo) return;
+      const raw = input.value.toUpperCase().replace(/[^0-9A-Z]/g, '').slice(0, 12);
+      const grouped = raw.match(/.{1,4}/g)?.join('-') ?? '';
+      if (grouped !== input.value) input.value = grouped;
+    });
     body.appendChild(input);
     const err = el('div', 'modal-err');
+    err.setAttribute('role', 'alert');
     body.appendChild(err);
+    let busy = false;
     const submit = async () => {
-      const ok = await api.login(input.value);
+      if (busy || !input.value.trim()) return;
+      busy = true;
+      err.textContent = '';
+      const ok = await api.login(input.value, true);
+      busy = false;
       if (ok) this.closeModal();
-      else err.textContent = 'Could not sign in with that token.';
+      else { err.textContent = api.lastError ?? 'That code did not work.'; input.select(); }
     };
     input.addEventListener('keydown', e => { if (e.key === 'Enter') void submit(); });
-    this.showModal('Enter the editor', 'login', body, [
+    this.showModal('Editor login', 'login', body, [
       { label: 'Cancel', kind: 'ghost', onClick: () => this.closeModal() },
-      { label: 'Sign in', kind: 'primary', onClick: () => void submit() }
+      { label: 'Log in', kind: 'primary', onClick: () => void submit() }
     ]);
     setTimeout(() => input.focus(), 60);
   }

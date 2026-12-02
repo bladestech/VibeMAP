@@ -16,10 +16,13 @@ Only the latest release gets fixes while the project is at 0.x.
 - **Public map viewers** are untrusted. They can read tiles, settings, markers, widgets and live
   player positions, nothing else. Paths are validated, request bodies are capped at 4 MiB and
   concurrent live streams are capped.
-- **Editors** log in with a one-time link from `/vibemap editor` (players with `vibemap.editor`).
-  The link's token is valid for 10 minutes and works once; it becomes a 24-hour session. Editors can
+- **Editors** log in at `<map>/editor` with a one-time code from `/vibemap editor` (players with
+  `vibemap.editor`, or the console). A code has 60 random bits, works once and expires after 5
+  minutes (`web.editor-login-minutes`); it becomes a 24-hour session. Failed logins are limited to
+  30 a minute server-wide. Editors can
   change only editor-owned layers, never plugin layers or widgets. Tokens and sessions are stored
-  only as SHA-256 hashes (`editor_sessions.json`).
+  only as SHA-256 hashes (`editor_sessions.json`). Console output, and so the server log, does show
+  codes from `/vibemap editor` run there; they are useless once used or expired.
 - **Server plugins** using the module API and the server's own world files are trusted.
 
 ## Deployment advice

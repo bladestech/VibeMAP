@@ -36,7 +36,7 @@ final class CommandHandler {
                 .requires(src -> isAdmin(src) || canEdit(src))
                 .executes(ctx -> {
                     ctx.getSource().getSender().sendMessage(
-                            "/vibemap render <world> [radius] | status | pause | resume | reload | editor");
+                            "/vibemap render <world> [radius] | status | pause | resume | reload | editor [name]");
                     return Command.SINGLE_SUCCESS;
                 })
                 .then(Commands.literal("render").requires(this::isAdmin)
@@ -70,10 +70,17 @@ final class CommandHandler {
                     plugin.commandReload(ctx.getSource().getSender());
                     return Command.SINGLE_SUCCESS;
                 }))
-                .then(Commands.literal("editor").requires(this::canEdit).executes(ctx -> {
-                    plugin.commandEditor(ctx.getSource().getSender());
-                    return Command.SINGLE_SUCCESS;
-                }))
+                .then(Commands.literal("editor").requires(this::canEdit)
+                        .executes(ctx -> {
+                            plugin.commandEditor(ctx.getSource().getSender(), null);
+                            return Command.SINGLE_SUCCESS;
+                        })
+                        .then(Commands.argument("name", StringArgumentType.word())
+                                .executes(ctx -> {
+                                    plugin.commandEditor(ctx.getSource().getSender(),
+                                            StringArgumentType.getString(ctx, "name"));
+                                    return Command.SINGLE_SUCCESS;
+                                })))
                 .build();
     }
 

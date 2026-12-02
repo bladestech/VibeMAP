@@ -519,6 +519,14 @@ async fn spa_fallback_and_404s() {
     assert_eq!(deep.status, 200);
     assert_eq!(deep.body, root.body);
 
+    // The editor page is the same app; a trailing slash redirects to it.
+    let editor = get(addr, "/editor", &[]).await;
+    assert_eq!(editor.status, 200);
+    assert_eq!(editor.body, root.body);
+    let slash = get(addr, "/editor/", &[]).await;
+    assert_eq!(slash.status, 303);
+    assert_eq!(slash.header("location"), Some("../editor"));
+
     assert_eq!(get(addr, "/missing.js", &[]).await.status, 404);
     assert_eq!(get(addr, "/assets/nope-abc123.js", &[]).await.status, 404);
     assert_eq!(get(addr, "/api/nope", &[]).await.status, 404);

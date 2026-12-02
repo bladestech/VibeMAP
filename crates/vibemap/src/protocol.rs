@@ -26,6 +26,9 @@ pub struct HelloWeb {
     /// Public base URL for links handed to players (`web.public-url`). None = the ready URL.
     #[serde(default)]
     pub public_url: Option<String>,
+    /// Lifetime of editor login codes in minutes (`web.editor-login-minutes`). None = 5.
+    #[serde(default)]
+    pub editor_login_minutes: Option<u32>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,7 +39,8 @@ pub enum CommandKind {
     Pause,
     Resume,
     Status,
-    /// Creates a one-time editor login token. args: `{player, uuid}`. Reply: the login URL.
+    /// Creates a one-time editor login code. args: `{player, uuid?}`. Reply: JSON
+    /// `{url, code, minutes}` as the message.
     EditorLink,
 }
 

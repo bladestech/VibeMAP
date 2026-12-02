@@ -524,6 +524,11 @@ async fn ui_handler(method: Method, uri: Uri) -> Response {
     if is_reserved(raw) || raw.contains("..") || raw.contains('\\') || raw.contains('\0') {
         return not_found();
     }
+    // The editor page is `editor`; with a trailing slash the page's relative asset and API paths
+    // would resolve one level too deep.
+    if raw == "editor/" {
+        return axum::response::Redirect::to("../editor").into_response();
+    }
     let key = if raw.is_empty() { "index.html" } else { raw };
     if let Some(resp) = embedded(key) {
         return resp;

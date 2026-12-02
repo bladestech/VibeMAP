@@ -78,7 +78,8 @@ Server-Sent Events.
 <td valign="top">
 
 **✏️ Admin map editor**<br>
-`/vibemap editor` sends a one-time login link. Admins build their own nested layers
+Lives at `/editor`, behind a login: `/vibemap editor` gives a one-time code (also from the
+console). Admins build their own nested layers
 (countries, islands, cities, alliances, anything) and draw areas, lines and markers with snapping.
 
 </td>
@@ -136,7 +137,7 @@ ARM servers aren't supported yet.
 | Command | Permission (default: op) |
 | --- | --- |
 | `/vibemap render <world> [radius]`, `status`, `pause`, `resume`, `reload` | `vibemap.admin` |
-| `/vibemap editor`: get a one-time editor login link | `vibemap.editor` |
+| `/vibemap editor`: a one-time login for the editor at `<map>/editor` (console: `/vibemap editor [name]`) | `vibemap.editor` |
 
 Players with `vibemap.hidden` never appear on the live map.
 

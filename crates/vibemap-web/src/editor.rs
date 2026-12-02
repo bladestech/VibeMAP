@@ -1,7 +1,8 @@
 //! Admin map editor (docs/EDITOR.md §2 and §3).
 //!
-//! - One-time login tokens are issued by the daemon (`editor_link` command) and are valid for
-//!   10 minutes. Each works once.
+//! - One-time login codes (`XXXX-XXXX-XXXX`, 60 random bits) are issued by the daemon
+//!   (`editor_link` command) and are valid for 5 minutes by default (`web.editor-login-minutes`).
+//!   Each works once. Failed logins are rate-limited server-wide, so codes cannot be guessed.
 //! - A login exchanges the token for a bearer session that lasts 24 hours. Sessions are kept in
 //!   memory and written to `<out>/editor_sessions.json`, so an admin stays logged in across a
 //!   daemon restart. Only SHA-256 hashes of tokens and sessions are kept (in memory and on disk),
@@ -19,11 +20,22 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 use vibemap_markers::MarkerOp;
 
-/// Lifetime of a one-time login token.
-pub const TOKEN_TTL_SECS: u64 = 10 * 60;
+/// Default lifetime of a one-time login code.
+pub const TOKEN_TTL_SECS: u64 = 5 * 60;
+/// Allowed range for a configured code lifetime.
+pub const TOKEN_TTL_RANGE: std::ops::RangeInclusive<u64> = 60..=60 * 60;
+/// Failed logins allowed per [`FAIL_WINDOW_SECS`], server-wide. Past that every login is refused
+/// until the window ends: with 60-bit codes that live minutes, guessing is hopeless.
+pub const MAX_FAILED_LOGINS: u32 = 30;
+/// Length of the failed-login window.
+pub const FAIL_WINDOW_SECS: u64 = 60;
+/// Symbols in a login code (Crockford base32: no I, L, O or U).
+pub const CODE_LEN: usize = 12;
+const CODE_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 /// Lifetime of a login session.
 pub const SESSION_TTL_SECS: u64 = 24 * 60 * 60;
 /// File name of the persisted sessions, inside the output directory.
@@ -48,6 +60,18 @@ struct Entry {
 struct Inner {
     tokens: Vec<Entry>,
     sessions: Vec<Entry>,
+    /// Start of the current failed-login window and the failures counted in it.
+    fail_window: u64,
+    failures: u32,
+}
+
+/// Why a login was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginError {
+    /// Unknown, expired or already used code.
+    Invalid,
+    /// Too many failed logins recently; try again after the window.
+    TooMany,
 }
 
 impl Inner {
@@ -83,6 +107,8 @@ struct PersistedSession {
 /// Editor token and session store. Lives in [`crate::AppState`].
 pub struct EditorAuth {
     inner: Mutex<Inner>,
+    /// Lifetime of new login codes, seconds.
+    token_ttl: AtomicU64,
     /// Serialises writes of the sessions file so the newest snapshot always lands last.
     persist_lock: Mutex<()>,
     /// `None` = nothing is persisted (in-memory store).
@@ -91,7 +117,7 @@ pub struct EditorAuth {
 
 impl Default for EditorAuth {
     fn default() -> Self {
-        Self { inner: Mutex::new(Inner::default()), persist_lock: Mutex::new(()), path: None }
+        Self { inner: Mutex::new(Inner::default()), token_ttl: AtomicU64::new(TOKEN_TTL_SECS), persist_lock: Mutex::new(()), path: None }
     }
 }
 
@@ -124,19 +150,32 @@ impl EditorAuth {
             Err(e) => tracing::warn!(path = %path.display(), error = %e, "editor sessions unreadable, all dropped"),
         }
         inner.prune(now_secs());
-        Self { inner: Mutex::new(inner), persist_lock: Mutex::new(()), path: Some(path) }
+        Self { inner: Mutex::new(inner), token_ttl: AtomicU64::new(TOKEN_TTL_SECS), persist_lock: Mutex::new(()), path: Some(path) }
     }
 
-    /// Creates a one-time login token for `player`, valid for [`TOKEN_TTL_SECS`] from `now`.
+    /// Sets the lifetime of codes issued from now on, clamped to [`TOKEN_TTL_RANGE`].
+    pub fn set_token_ttl(&self, secs: u64) {
+        let secs = secs.clamp(*TOKEN_TTL_RANGE.start(), *TOKEN_TTL_RANGE.end());
+        self.token_ttl.store(secs, Ordering::Relaxed);
+    }
+
+    /// Lifetime of new login codes, seconds.
+    #[inline]
+    pub fn token_ttl(&self) -> u64 {
+        self.token_ttl.load(Ordering::Relaxed)
+    }
+
+    /// Creates a one-time login code (`XXXX-XXXX-XXXX`) for `player`, valid for
+    /// [`Self::token_ttl`] from `now`.
     pub fn issue_token(&self, player: &str, now: u64) -> String {
-        let token = random_token();
+        let code = random_code();
         let pruned = {
             let mut inner = self.inner.lock();
             let pruned = inner.prune(now);
             inner.tokens.push(Entry {
-                hash: sha256(&token),
+                hash: sha256(&code),
                 player: player.to_owned(),
-                expires_at: now + TOKEN_TTL_SECS,
+                expires_at: now + self.token_ttl(),
                 used: false,
             });
             pruned
@@ -144,26 +183,40 @@ impl EditorAuth {
         if pruned {
             self.persist();
         }
-        token
+        format!("{}-{}-{}", &code[..4], &code[4..8], &code[8..])
     }
 
-    /// Exchanges a login token for a session. `None` for unknown, expired or already used tokens.
+    /// Exchanges a login code for a session. `None` when refused for any reason.
     pub fn login(&self, token: &str, now: u64) -> Option<Session> {
+        self.try_login(token, now).ok()
+    }
+
+    /// Exchanges a login code for a session. Codes are matched case-insensitively, ignoring
+    /// spaces and dashes, with O read as 0 and I or L as 1.
+    pub fn try_login(&self, token: &str, now: u64) -> Result<Session, LoginError> {
         let session = {
             let mut inner = self.inner.lock();
             inner.prune(now);
-            let idx = position_of(&inner.tokens, token)?;
-            let (player, live) = {
+            if now >= inner.fail_window + FAIL_WINDOW_SECS {
+                inner.fail_window = now;
+                inner.failures = 0;
+            }
+            if inner.failures >= MAX_FAILED_LOGINS {
+                return Err(LoginError::TooMany);
+            }
+            let idx = normalize_code(token).and_then(|code| position_of(&inner.tokens, &code));
+            let found = idx.map(|idx| {
                 let entry = &mut inner.tokens[idx];
                 let live = !entry.used && entry.expires_at > now;
                 if live {
                     entry.used = true;
                 }
                 (entry.player.clone(), live)
+            });
+            let Some((player, true)) = found else {
+                inner.failures += 1;
+                return Err(LoginError::Invalid);
             };
-            if !live {
-                return None;
-            }
             let id = random_token();
             let session = Entry {
                 hash: sha256(&id),
@@ -176,7 +229,7 @@ impl EditorAuth {
             out
         };
         self.persist();
-        Some(session)
+        Ok(session)
     }
 
     /// The live session for a bearer value, if any.
@@ -283,6 +336,33 @@ fn from_hex(s: &str) -> Option<[u8; 32]> {
     Some(out)
 }
 
+/// [`CODE_LEN`] random Crockford base32 symbols (60 bits), without dashes.
+fn random_code() -> String {
+    let mut bytes = [0u8; CODE_LEN];
+    getrandom::fill(&mut bytes).expect("OS random source unavailable");
+    // 256 is a multiple of 32, so masking keeps every symbol equally likely.
+    bytes.iter().map(|b| char::from(CODE_ALPHABET[usize::from(b & 31)])).collect()
+}
+
+/// The canonical form of a typed code: uppercase, no spaces or dashes, O as 0, I and L as 1.
+/// `None` unless exactly [`CODE_LEN`] valid symbols remain.
+pub fn normalize_code(input: &str) -> Option<String> {
+    let mut out = String::with_capacity(CODE_LEN);
+    for c in input.chars() {
+        let c = match c.to_ascii_uppercase() {
+            ' ' | '-' | '\t' => continue,
+            'O' => '0',
+            'I' | 'L' => '1',
+            c => c,
+        };
+        if !c.is_ascii() || !CODE_ALPHABET.contains(&(c as u8)) || out.len() == CODE_LEN {
+            return None;
+        }
+        out.push(c);
+    }
+    (out.len() == CODE_LEN).then_some(out)
+}
+
 /// 32 random bytes as unpadded base64url (43 characters).
 fn random_token() -> String {
     let mut bytes = [0u8; 32];
@@ -370,14 +450,18 @@ fn not_logged_in() -> Response {
 
 /// `POST api/editor/login {token}` → `{session, player, expires_at}`.
 pub(crate) async fn login_handler(State(ctx): State<Ctx>, Json(body): Json<LoginBody>) -> Response {
-    match ctx.app.editor.login(&body.token, now_secs()) {
-        Some(s) => {
+    match ctx.app.editor.try_login(&body.token, now_secs()) {
+        Ok(s) => {
             tracing::info!(player = %s.player, "editor login");
             Json(LoginReply { session: s.id, player: s.player, expires_at: s.expires_at }).into_response()
         }
-        None => {
-            tracing::warn!("editor login refused (unknown, expired or used token)");
-            error_reply(StatusCode::UNAUTHORIZED, "invalid or expired login token")
+        Err(LoginError::Invalid) => {
+            tracing::warn!("editor login refused (unknown, expired or used code)");
+            error_reply(StatusCode::UNAUTHORIZED, "invalid or expired login code")
+        }
+        Err(LoginError::TooMany) => {
+            tracing::warn!("editor login refused (too many failed logins)");
+            error_reply(StatusCode::TOO_MANY_REQUESTS, "too many failed logins, try again in a minute")
         }
     }
 }
@@ -478,6 +562,53 @@ mod unit_tests {
         assert_eq!(s.player, "Alex");
         assert_eq!(s.expires_at, now + SESSION_TTL_SECS);
         assert!(auth.login(&t2, now).is_none(), "second use fails");
+    }
+
+    #[test]
+    fn codes_are_formatted_and_typed_forgivingly() {
+        let auth = EditorAuth::default();
+        let code = auth.issue_token("Alex", 0);
+        assert_eq!(code.len(), CODE_LEN + 2);
+        assert_eq!(code.as_bytes()[4], b'-');
+        assert_eq!(code.as_bytes()[9], b'-');
+        assert!(code.bytes().all(|c| c == b'-' || CODE_ALPHABET.contains(&c)));
+        // Lowercase, spaces and no dashes all work.
+        let typed = format!(" {} ", code.replace('-', " ").to_lowercase());
+        assert_eq!(auth.login(&typed, 0).map(|s| s.player), Some("Alex".to_owned()));
+
+        assert_eq!(normalize_code("oil0-abcd-efgh").as_deref(), Some("0110ABCDEFGH"));
+        assert_eq!(normalize_code("ABCD-EFGH-JKM"), None, "too short");
+        assert_eq!(normalize_code("ABCD-EFGH-JKMNP"), None, "too long");
+        assert_eq!(normalize_code("ABCD-EFGH-JKMU"), None, "U is not a symbol");
+        assert_eq!(normalize_code("ABCD-EFGH-JKMé"), None);
+        assert_eq!(normalize_code(""), None);
+    }
+
+    #[test]
+    fn code_lifetime_is_configurable_and_clamped() {
+        let auth = EditorAuth::default();
+        assert_eq!(auth.token_ttl(), 5 * 60);
+        auth.set_token_ttl(120);
+        let t = auth.issue_token("Alex", 0);
+        assert!(auth.login(&t, 120).is_none(), "expired after 2 minutes");
+        auth.set_token_ttl(1);
+        assert_eq!(auth.token_ttl(), 60);
+        auth.set_token_ttl(u64::MAX);
+        assert_eq!(auth.token_ttl(), 3600);
+    }
+
+    #[test]
+    fn failed_logins_are_rate_limited() {
+        let auth = EditorAuth::default();
+        let good = auth.issue_token("Alex", 0);
+        for _ in 0..MAX_FAILED_LOGINS {
+            assert_eq!(auth.try_login("0000-0000-0000", 10), Err(LoginError::Invalid));
+        }
+        // Over the limit even a valid code is refused, and is not used up.
+        assert_eq!(auth.try_login(&good, 20), Err(LoginError::TooMany));
+        assert_eq!(auth.try_login("garbage", 20), Err(LoginError::TooMany));
+        // The next window accepts it again.
+        assert!(auth.try_login(&good, FAIL_WINDOW_SECS).is_ok());
     }
 
     #[test]

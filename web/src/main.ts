@@ -223,7 +223,9 @@ const editor: EditorController = new EditorController({
   pulse: pos => pulse.trigger(pos)
 });
 const editorUI = new EditorUI(editor, app, () => layers, () => world, () => cam.mode3d);
-editorUI.mountEnterButton(() => editorUI.openLogin());
+/** The editor lives on its own page, `<map>/editor`; the public map has no editor at all. */
+const EDITOR_PAGE = /\/editor$/.test(location.pathname);
+editorUI.mountEnterButton(() => editorUI.openLogin(backend?.kind === 'mock'));
 
 const terrain = new TerrainUI({
   cam,
@@ -315,7 +317,7 @@ function markerAnchor(m: Marker): Pos {
 // ---------- hash ----------
 function parseHash(): { world?: string; x?: number; z?: number; zoom?: number; pin?: HashPin; td?: { pitch: number; yaw: number } } {
   const h = location.hash.replace(/^#/, '');
-  if (!h || h.startsWith('editor=')) return {};
+  if (!h || h.startsWith('login=')) return {};
   const parts = h.split(';');
   if (parts.length < 4) return {};
   const x = parseFloat(parts[1]), z = parseFloat(parts[2]), zoom = parseFloat(parts[3]);
@@ -1003,20 +1005,38 @@ async function init(): Promise<void> {
   widgetHost.setWidgets(ws);
   syncWaypointBadge();
 
-  // Editor: one-time token in the hash, or a restored session.
-  const editorToken = location.hash.match(/editor=([^;&]+)/);
-  if (editorToken && backend.editor) {
-    history.replaceState(null, '', location.pathname + location.search);
-    void editor.login(decodeURIComponent(editorToken[1])).then(() => writeHash());
-  } else if (backend.editor) {
-    void editor.restore();
+  // Editor: only on the editor page (the demo keeps it on the map so visitors can try it). A
+  // login code from /vibemap editor arrives in the hash; otherwise restore a session or ask.
+  const demo = backend.kind === 'mock';
+  const editorHere = !!backend.editor && (EDITOR_PAGE || demo);
+  if (editorHere) {
+    /** Logs in with a `#login=` code in the URL; false if there is none. */
+    const loginFromHash = (): boolean => {
+      const code = location.hash.match(/(?:^#|;)login=([^;&]+)/);
+      if (!code) return false;
+      history.replaceState(null, '', location.pathname + location.search);
+      void editor.login(decodeURIComponent(code[1]), true).then(ok => {
+        writeHash();
+        if (!ok) editorUI.openLogin(demo);
+      });
+      return true;
+    };
+    // A login link pasted into an open editor tab only changes the hash.
+    window.addEventListener('hashchange', () => { loginFromHash(); });
+    if (!loginFromHash()) {
+      void editor.restore().then(() => {
+        if (EDITOR_PAGE && !editor.active) editorUI.openLogin(demo);
+      });
+    }
+  } else if (EDITOR_PAGE) {
+    toast('The editor is not enabled on this server', 'x');
   }
-  if (backend.kind === 'mock') {
+  if (demo) {
     const enterSpan = document.querySelector('.editor-enter span');
     if (enterSpan) enterSpan.textContent = 'Enter editor (demo)';
     setTimeout(() => toast('Demo mode — procedural terrain, simulated players', 'info'), 900);
   }
-  if (!backend.editor) {
+  if (!editorHere) {
     const enter = document.querySelector('.editor-enter') as HTMLElement | null;
     if (enter) enter.hidden = true;
   }

@@ -463,10 +463,18 @@ impl Ctx {
             .map(str::trim)
             .filter(|p| !p.is_empty())
             .ok_or("missing args.player")?;
-        let uuid = args.get("uuid").and_then(Value::as_str).unwrap_or("unknown");
-        let token = self.app.editor.issue_token(player, now_secs());
-        tracing::info!(player, uuid, "editor login link issued");
-        Ok(editor_url(&self.link_base, &token))
+        if player.chars().count() > 32 || player.chars().any(char::is_control) {
+            return Err("invalid player name".to_owned());
+        }
+        let uuid = args.get("uuid").and_then(Value::as_str).unwrap_or("console");
+        let code = self.app.editor.issue_token(player, now_secs());
+        tracing::info!(player, uuid, "editor login code issued");
+        Ok(json!({
+            "url": editor_url(&self.link_base, &code),
+            "code": code,
+            "minutes": self.app.editor.token_ttl() / 60,
+        })
+        .to_string())
     }
 
     fn status_json(&self) -> String {
@@ -490,9 +498,12 @@ fn link_base(public_url: Option<&str>, ready: &str) -> String {
     }
 }
 
-/// The login URL. The token sits in the fragment, which browsers never send to the server.
-fn editor_url(base: &str, token: &str) -> String {
-    format!("{base}#editor={token}")
+/// The editor login URL: the `editor` page next to the map, with the code in the fragment, which
+/// browsers never send to the server.
+fn editor_url(base: &str, code: &str) -> String {
+    let base = base.split(['?', '#']).next().unwrap_or(base);
+    let sep = if base.ends_with('/') { "" } else { "/" };
+    format!("{base}{sep}editor#login={code}")
 }
 
 /// Regions intersecting the square of half-side `radius` (blocks) around (x, z).
@@ -713,6 +724,9 @@ pub async fn run() -> anyhow::Result<i32> {
     };
     let markers_path = out_dir.join("markers.json");
     let app = AppState::new(out_dir.clone(), settings, load_markers(&markers_path));
+    if let Some(m) = web.editor_login_minutes {
+        app.editor.set_token_ttl(u64::from(m) * 60);
+    }
 
     let mut web_stop: Option<oneshot::Sender<()>> = None;
     let mut web_task: Option<JoinHandle<()>> = None;
@@ -851,6 +865,7 @@ mod tests {
             port,
             mode: "server".to_owned(),
             public_url: None,
+            editor_login_minutes: None,
         };
         assert_eq!(parse_bind(&mk("127.0.0.1", 38100)).unwrap(), "127.0.0.1:38100".parse().unwrap());
         assert_eq!(parse_bind(&mk("::1", 8100)).unwrap(), "[::1]:8100".parse().unwrap());
@@ -882,7 +897,9 @@ mod tests {
         assert_eq!(link_base(Some("https://map.example.net/"), "http://127.0.0.1:8100/"), "https://map.example.net/");
         // A fragment in the configured value would hide the token, so it is dropped.
         assert_eq!(link_base(Some("https://map.example.net/#old"), "x"), "https://map.example.net/");
-        assert_eq!(editor_url("https://map.example.net/", "abc_-"), "https://map.example.net/#editor=abc_-");
+        assert_eq!(editor_url("https://map.example.net/", "AB12-CD34-EF56"), "https://map.example.net/editor#login=AB12-CD34-EF56");
+        assert_eq!(editor_url("https://example.net/map", "X"), "https://example.net/map/editor#login=X");
+        assert_eq!(editor_url("http://10.0.0.5:8100/?a=1", "X"), "http://10.0.0.5:8100/editor#login=X");
     }
 
     #[test]

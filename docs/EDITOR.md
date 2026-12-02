@@ -17,22 +17,32 @@ in the web UI. Edits are saved on the server, broadcast live to all viewers, and
 
 ## 2. Authentication
 
-No passwords. The flow:
-1. Admin runs `/vibemap editor` in game (permission `vibemap.editor`). The plugin sends
-   `{"t":"command","id":N,"cmd":"editor_link","args":{"player":"<name>","uuid":"<uuid>"}}`.
-2. The daemon creates a **one-time login token** (32 random bytes, base64url, valid 10 minutes,
-   single use) and replies `{"t":"reply","id":N,"ok":true,"message":"<public_url>#editor=<token>"}`.
-   The plugin shows it to the player as a clickable chat link. `public_url` comes from the
-   plugin config `web.public-url` (sent in `hello.web.public_url`, optional; fallback to the
-   `ready` URL).
-3. The UI reads `#editor=<token>` from the URL hash (and immediately removes it from the address bar
-   with `history.replaceState`), then calls `POST api/editor/login {"token": "..."}` and receives
+The editor lives on its own page, `<map>/editor`. The public map has no editor and no Edit
+button (the demo build keeps it on the map so visitors can try it). No passwords. The flow:
+1. Admin runs `/vibemap editor` in game, or `/vibemap editor [name]` from the console, where
+   `name` (default `Console`) is who edits are credited to (permission `vibemap.editor`). The
+   plugin sends `{"t":"command","id":N,"cmd":"editor_link","args":{"player":"<name>","uuid":"<uuid>"}}`
+   (`uuid` only for players).
+2. The daemon creates a **one-time login code**: 12 Crockford base32 symbols (60 random bits),
+   shown as `XXXX-XXXX-XXXX`, single use, valid `web.editor-login-minutes` (default 5, 1-60;
+   sent as `hello.web.editor_login_minutes`). It replies with the JSON string
+   `{"url":"<public_url>/editor#login=<code>","code":"<code>","minutes":5}` as the message.
+   Players get a clickable link plus the code (click to copy); the console gets the code and the
+   page to enter it on. `public_url` comes from `web.public-url` (sent in
+   `hello.web.public_url`, optional; fallback to the `ready` URL).
+3. On the editor page the UI takes `#login=<code>` from the URL hash (removing it from the address
+   bar with `history.replaceState`), or shows a login dialog where the code can be typed: case,
+   spaces and dashes don't matter, O reads as 0 and I or L as 1. It calls
+   `POST api/editor/login {"token": "<code>"}` and receives
    `{"session": "<opaque>", "player": "<name>", "expires_at": <unix secs>}` (session lifetime 24 h,
    stored server-side in memory + persisted to `<out>/editor_sessions.json` so restarts don't
    log admins out). The UI keeps the session in `sessionStorage` and sends
    `Authorization: Bearer <session>` on editor calls.
 
-Tokens are random, compared in constant time, and never logged.
+Codes and sessions are random, compared in constant time, and never logged by the daemon (the
+console output of `/vibemap editor` does land in the server log, which is why codes are single use
+and short-lived). Failed logins are limited server-wide to 30 a minute; past that every login gets
+429 until the minute is over.
 
 ## 3. HTTP API (`vibemap-web`)
 
@@ -41,7 +51,7 @@ All bodies JSON. Limit request bodies to 4 MiB. Editor endpoints require a valid
 
 | Method | Path | Body → Response |
 |---|---|---|
-| POST | `api/editor/login` | `{token}` → `{session, player, expires_at}`; 401 on bad/expired/used token |
+| POST | `api/editor/login` | `{token}` → `{session, player, expires_at}`; 401 on a bad, expired or used code; 429 after too many failed logins |
 | GET  | `api/editor/me` | → `{player, expires_at}` |
 | POST | `api/editor/logout` | → 204 |
 | POST | `api/editor/ops` | `{ops: [MarkerOp…]}` → `{rev, errors: [{index, message}]}` |
