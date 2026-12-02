@@ -1,0 +1,96 @@
+/* ---------- HUD ---------- */
+.hud {
+  position: absolute; left: 12px; bottom: 12px; z-index: 30;
+  display: flex; align-items: center; gap: 12px;
+  padding: 8px 13px;
+  font: 600 11.5px var(--mono);
+  color: var(--text-dim);
+  animation: rise-in 0.55s var(--spring) 0.12s both;
+  user-select: none;
+}
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(16px) scale(0.97); }
+  to { opacity: 1; transform: none; }
+}
+.hud-coords { display: flex; gap: 9px; min-width: 150px; }
+.hud-coords b { color: var(--text); font-weight: 700; }
+.hud-coords .ax { color: var(--grass); }
+.hud-zoom { color: var(--text-faint); }
+.scalebar { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; }
+.scalebar-line {
+  height: 4px; border: 1px solid var(--text-dim); border-top: 0;
+  transition: width 0.2s var(--ease-out);
+}
+.scalebar-text { font-size: 9.5px; color: var(--text-faint); letter-spacing: 0.05em; }
+
+/* ---------- ?debug overlay ---------- */
+.debug-hud {
+  position: absolute; left: 12px; top: calc(var(--navbar-h) + 22px); z-index: 47;
+  display: flex; flex-direction: column; gap: 3px;
+  padding: 8px 11px; pointer-events: none; user-select: none;
+  font: 600 10.5px/1.35 var(--mono); color: var(--text-dim);
+  white-space: nowrap;
+}
+.dbg-row { display: flex; gap: 8px; }
+.dbg-k { color: var(--grass); min-width: 52px; }
+.dbg-v { color: var(--text); }
+
+/* ---------- zoom toolbar ---------- */
+.zoombar {
+  position: absolute; right: 12px; bottom: 12px; z-index: 30;
+  display: flex; flex-direction: column; padding: 4px; gap: 2px;
+  animation: rise-in 0.55s var(--spring) 0.18s both;
+}
+.zoombar .btn { height: 38px; width: 38px; padding: 0; }
+.zoombar-sep { height: 1px; background: var(--border); margin: 2px 6px; }
+
+
+/* ---------- splash ---------- */
+.splash {
+  position: absolute; inset: 0; z-index: 100;
+  display: grid; place-items: center;
+  background: var(--bg0);
+  transition: opacity 0.5s ease;
+}
+.splash.done { opacity: 0; pointer-events: none; }
+.splash-card { display: flex; flex-direction: column; align-items: center; gap: 16px; }
+.splash-mark {
+  width: 72px; height: 72px; border-radius: 17px; display: block;
+  box-shadow: 0 8px 40px var(--glow);
+  animation: splash-bob 1.6s ease-in-out infinite;
+}
+@keyframes splash-bob { 50% { transform: translateY(-6px) scale(1.03); } }
+.splash-name { font: 800 20px var(--font); letter-spacing: 0.05em; }
+.splash-name em { font-style: normal; color: var(--grass); }
+.splash-bar { width: 150px; height: 4px; border-radius: 3px; background: var(--hover); overflow: hidden; }
+.splash-bar i {
+  display: block; height: 100%; width: 45%; border-radius: 3px;
+  background: linear-gradient(90deg, var(--grass-deep), var(--grass), var(--diamond));
+  animation: splash-slide 1.1s ease-in-out infinite;
+}
+@keyframes splash-slide {
+  0% { transform: translateX(-110%); }
+  100% { transform: translateX(340%); }
+}
+.splash-hint { font: 500 11px var(--font); color: var(--text-faint); letter-spacing: 0.06em; }
+
+
+/* ============================================================
+   Round 3 — 3D terrain dock, compass, responsive editor chrome
+   ============================================================ */
+
+/* ---------- phone ---------- */
+@media (max-width: 720px) {
+  .hud { padding: 7px 10px; gap: 9px; }
+  .hud-coords { min-width: 0; }
+  .scalebar { display: none; }
+  .zoombar { right: 8px; bottom: 8px; }
+  .hud-convert { display: none; }
+}
+
+/* ---------- layout contract with the shell (keep) ----------
+   --left-inset clears the sidebar rail and an open panel; phones put a tab bar at the bottom. */
+.hud { left: var(--left-inset); transition: left 0.32s var(--ease-out); }
+@media (max-width: 720px) {
+  .hud { left: 8px; bottom: calc(var(--tabbar-h) + 16px); }
+}

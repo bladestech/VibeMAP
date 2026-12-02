@@ -1,0 +1,120 @@
+/* ---------- popup & tooltip ---------- */
+.popup {
+  position: absolute; left: 0; top: 0; z-index: 50; width: 264px;
+  transform-origin: bottom center;
+  animation: pop-in 0.34s var(--spring) both;
+  pointer-events: auto;
+}
+.popup.closing { animation: widget-out 0.16s ease-in both; }
+.popup-arrow {
+  position: absolute; left: 50%; bottom: -6px; width: 12px; height: 12px;
+  transform: translateX(-50%) rotate(45deg);
+  background: var(--overlay); border-right: 1px solid var(--border); border-bottom: 1px solid var(--border);
+}
+.popup-inner { padding: 12px 14px; position: relative; }
+.popup-close { position: absolute; top: 6px; right: 6px; height: 24px; min-width: 24px; width: 24px; padding: 0; }
+.popup-content { font: 400 12.5px/1.55 var(--font); padding-right: 18px; }
+.popup-title { font: 700 13px var(--font); margin-bottom: 4px; display: flex; gap: 7px; align-items: center; }
+.popup-title .icon { color: var(--grass); }
+
+.tooltip {
+  position: fixed; z-index: 150; pointer-events: none;
+  padding: 5px 10px; border-radius: 8px;
+  background: var(--overlay); border: 1px solid var(--border);
+  font: 600 11px var(--font); color: var(--text);
+  box-shadow: var(--shadow-sm);
+  animation: tip-in 0.18s var(--ease-out) both;
+  max-width: 240px;
+}
+@keyframes tip-in { from { opacity: 0; transform: translateY(4px); } }
+
+/* ---------- toast ---------- */
+.toast-root {
+  position: absolute; bottom: 66px; left: 50%; transform: translateX(-50%);
+  z-index: 140; display: flex; flex-direction: column; align-items: center; gap: 8px;
+  pointer-events: none;
+}
+.toast {
+  display: flex; align-items: center; gap: 9px;
+  padding: 10px 16px; border-radius: 12px;
+  background: var(--overlay); border: 1px solid var(--border-strong);
+  font: 600 12.5px var(--font); color: var(--text);
+  box-shadow: var(--shadow);
+  animation: toast-in 0.42s var(--spring) both;
+}
+.toast.out { animation: toast-out 0.25s ease-in both; }
+.toast .icon { color: var(--grass); }
+@keyframes toast-in {
+  0% { opacity: 0; transform: translateY(18px) scale(0.9); }
+  62% { opacity: 1; transform: translateY(-2px) scale(1.02); }
+  100% { transform: none; }
+}
+@keyframes toast-out { to { opacity: 0; transform: translateY(10px) scale(0.94); } }
+
+
+/* ---------- search palette ---------- */
+.search-scrim {
+  position: absolute; inset: 0; z-index: 120; display: flex; justify-content: center; align-items: flex-start;
+  padding-top: 12vh; background: var(--scrim); backdrop-filter: blur(4px); -webkit-backdrop-filter: blur(4px);
+  animation: fade-in 0.18s ease both;
+}
+.search-scrim.closing { animation: fade-out 0.16s ease both; pointer-events: none; }
+.search-card {
+  width: 560px; max-width: calc(100% - 32px); max-height: 64vh; display: flex; flex-direction: column;
+  transform-origin: top center; animation: pop-in 0.32s var(--spring) both; overflow: hidden;
+}
+.search-head { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid var(--border); }
+.search-head > .icon { color: var(--grass); }
+.search-input-big {
+  flex: 1; border: 0; background: transparent; color: var(--text); font: 500 15px var(--font); min-width: 0;
+}
+.search-input-big:focus { outline: none; }
+.search-input-big::placeholder { color: var(--text-faint); }
+.search-kbd { font: 700 9.5px var(--mono); color: var(--text-faint); border: 1px solid var(--border); border-radius: 5px; padding: 2px 6px; }
+.search-list { overflow-y: auto; overscroll-behavior: contain; padding: 6px; flex: 1; }
+.search-group { font: 700 9.5px var(--font); letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-faint); padding: 8px 10px 4px; }
+.search-row {
+  display: flex; align-items: center; gap: 11px; width: 100%; padding: 8px 10px;
+  border: 0; border-radius: 9px; background: transparent; color: var(--text); cursor: pointer; text-align: left;
+  transition: background 0.12s;
+}
+.search-row.on { background: var(--active); box-shadow: inset 0 0 0 1px var(--border-strong); }
+.search-icon { width: 26px; height: 26px; display: grid; place-items: center; border-radius: 7px; background: var(--hover); color: var(--grass); flex: none; }
+.search-avatar { border-radius: 6px; flex: none; image-rendering: pixelated; }
+.search-meta { flex: 1; min-width: 0; }
+.search-title { font: 600 13px var(--font); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-sub { font: 500 11px var(--font); color: var(--text-faint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-enter { color: var(--text-faint); font: 700 12px var(--mono); opacity: 0; }
+.search-row.on .search-enter { opacity: 1; }
+.search-empty { padding: 24px 16px; text-align: center; color: var(--text-faint); font: 500 12.5px var(--font); }
+.search-foot { display: flex; gap: 16px; padding: 9px 16px; border-top: 1px solid var(--border); font: 500 10.5px var(--font); color: var(--text-faint); }
+.search-foot b { color: var(--text-dim); font-family: var(--mono); }
+
+
+/* ---------- context menu ---------- */
+.ctx-menu {
+  position: fixed; z-index: 135; min-width: 198px; padding: 5px;
+  transform-origin: top left; animation: pop-in 0.22s var(--spring) both;
+}
+.ctx-menu.closing { animation: fade-out 0.13s ease both; pointer-events: none; }
+.ctx-item {
+  display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px;
+  border: 0; border-radius: 7px; background: transparent; color: var(--text); font: 500 12.5px var(--font);
+  cursor: pointer; text-align: left; transition: background 0.12s;
+}
+.ctx-item:hover { background: var(--hover); }
+.ctx-item .icon { color: var(--grass); }
+.ctx-sep { height: 1px; background: var(--border); margin: 4px 6px; }
+
+/* ---------- responsive ---------- */
+.terrain-on .toast-root { bottom: 220px; }
+@media (max-width: 1100px) {
+  .terrain-on .toast-root { bottom: 224px; }
+}
+@media (max-width: 720px) {
+  /* Notices drop in under the header instead of covering the bottom chrome. */
+  .toast-root, .terrain-on .toast-root { top: calc(var(--navbar-h) + 12px); bottom: auto; }
+  .search-card { max-height: 70vh; }
+  .search-scrim { padding-top: 8vh; }
+  .terrain-on .toast-root { top: calc(var(--navbar-h) + 12px); bottom: auto; }
+}

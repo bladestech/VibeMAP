@@ -1,0 +1,145 @@
+/* ============================================================
+   VibeMAP design system — see DESIGN.md
+   Palette drawn from the overworld: grass, water, torchlight,
+   redstone, diamond. Dark glass surfaces over a living map.
+   ============================================================ */
+
+:root {
+  --grass: #6fd44f;
+  --grass-deep: #2f9e44;
+  --water: #4aa8ff;
+  --amber: #ffb224;
+  --redstone: #ff5c5c;
+  --diamond: #3ee6d8;
+  --ender: #e879f9;
+  --success: #4ade80;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --info: #60a5fa;
+
+  --font: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --mono: ui-monospace, 'Cascadia Code', 'SF Mono', Menlo, Consolas, monospace;
+
+  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+  --radius: 14px;
+  --radius-sm: 9px;
+  --navbar-h: 52px;
+  /* Glass: blur cost grows with the radius and is paid every frame over the live map,
+     so it stays modest; the tint gradient and edge highlights carry the look. */
+  --glass-blur: blur(12px) saturate(1.5);
+}
+
+:root[data-theme='dark'] {
+  --bg0: #070b09;
+  --bg1: #0c1210;
+  --surface: rgba(14, 21, 17, 0.72);
+  --glass-tint: linear-gradient(180deg, rgba(190, 255, 215, 0.07) 0%, rgba(190, 255, 215, 0.015) 42%, rgba(0, 0, 0, 0.06) 100%);
+  --glass-edge: rgba(210, 255, 225, 0.13);
+  --glass-hi: rgba(255, 255, 255, 0.09);
+  --surface-solid: #101814;
+  --overlay: rgba(20, 30, 25, 0.94);
+  --scrim: rgba(4, 8, 6, 0.55);
+  --border: rgba(148, 210, 170, 0.16);
+  --border-strong: rgba(148, 210, 170, 0.3);
+  --text: #e8f2ea;
+  --text-dim: #9db4a4;
+  --text-faint: #64796c;
+  --hover: rgba(148, 210, 170, 0.09);
+  --active: rgba(111, 212, 79, 0.16);
+  --glow: rgba(111, 212, 79, 0.35);
+  --shadow: 0 12px 40px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.4);
+  --shadow-sm: 0 4px 16px rgba(0, 0, 0, 0.4);
+  --label-halo: rgba(7, 11, 9, 0.85);
+  --grid: rgba(232, 242, 234, 0.05);
+  --grid-major: rgba(232, 242, 234, 0.1);
+  --void-a: #0a1410;
+  --void-b: #0b1220;
+  --void-c: #101a12;
+  color-scheme: dark;
+}
+
+:root[data-theme='light'] {
+  --bg0: #e7efe6;
+  --bg1: #f2f6f0;
+  --surface: rgba(250, 253, 249, 0.74);
+  --glass-tint: linear-gradient(180deg, rgba(255, 255, 255, 0.55) 0%, rgba(255, 255, 255, 0.12) 45%, rgba(255, 255, 255, 0) 100%);
+  --glass-edge: rgba(255, 255, 255, 0.7);
+  --glass-hi: rgba(255, 255, 255, 0.85);
+  --surface-solid: #ffffff;
+  --overlay: rgba(255, 255, 255, 0.95);
+  --scrim: rgba(30, 45, 35, 0.25);
+  --border: rgba(30, 60, 40, 0.14);
+  --border-strong: rgba(30, 60, 40, 0.28);
+  --text: #17251c;
+  --text-dim: #4c6355;
+  --text-faint: #8ba192;
+  --hover: rgba(30, 60, 40, 0.07);
+  --active: rgba(47, 158, 68, 0.14);
+  --glow: rgba(47, 158, 68, 0.3);
+  --shadow: 0 12px 36px rgba(30, 50, 38, 0.18), 0 2px 8px rgba(30, 50, 38, 0.1);
+  --shadow-sm: 0 4px 14px rgba(30, 50, 38, 0.14);
+  --label-halo: rgba(242, 246, 240, 0.88);
+  --grid: rgba(23, 37, 28, 0.06);
+  --grid-major: rgba(23, 37, 28, 0.12);
+  --void-a: #dfe9dc;
+  --void-b: #dbe6ec;
+  --void-c: #e4ecdd;
+  --grass: #2f9e44;
+  --grass-deep: #237a35;
+  --water: #1d6fd6;
+  --amber: #b45309;
+  --redstone: #dc2626;
+  --diamond: #0d9488;
+  --ender: #a21caf;
+  --success: #16a34a;
+  --warning: #d97706;
+  --danger: #dc2626;
+  --info: #2563eb;
+  color-scheme: light;
+}
+
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  font-family: var(--font);
+  background: var(--bg0);
+  color: var(--text);
+  overflow: hidden;
+  -webkit-font-smoothing: antialiased;
+}
+#app { position: fixed; inset: 0; }
+
+::selection { background: var(--active); }
+
+/* Scrollbars in the artifact's own language */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--grass-deep) transparent;
+}
+*::-webkit-scrollbar { width: 9px; height: 9px; }
+*::-webkit-scrollbar-track { background: transparent; }
+*::-webkit-scrollbar-thumb {
+  background: var(--grass-deep);
+  border-radius: 8px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+*::-webkit-scrollbar-thumb:hover { background: var(--grass); background-clip: content-box; }
+
+:focus-visible {
+  outline: 2px solid var(--grass);
+  outline-offset: 2px;
+  border-radius: 6px;
+}
+
+.icon { display: block; flex: none; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+  .map { animation: none; }
+}

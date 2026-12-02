@@ -35,7 +35,7 @@ export class LayerPanel {
   onClose: (() => void) | null = null;
 
   constructor() {
-    this.root = el('section', 'panel glass');
+    this.root = el('section', 'panel glass glass-dense');
     this.root.setAttribute('aria-label', 'Map layers');
     const head = el('div', 'panel-head');
     const title = el('div', 'panel-title');
@@ -321,7 +321,7 @@ export class PlayerPanel {
   onClose: (() => void) | null = null;
 
   constructor() {
-    this.root = el('section', 'panel glass');
+    this.root = el('section', 'panel glass glass-dense');
     this.root.setAttribute('aria-label', 'Online players');
     const head = el('div', 'panel-head');
     const title = el('div', 'panel-title');

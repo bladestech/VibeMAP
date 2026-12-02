@@ -23,6 +23,7 @@ import { Waypoints } from './waypoints';
 import { Pulse } from './pulse';
 import { HeightField } from './heights';
 import { TerrainUI } from './terrainui';
+import { Sidebar, Popover } from './shell';
 
 const app = document.getElementById('app')!;
 
@@ -59,26 +60,19 @@ navbar.innerHTML = `
     </button>
     <div class="world-menu glass" role="listbox" aria-label="Worlds" hidden></div>
   </div>
-  <div class="nav-spacer"></div>
   <div class="conn" title="Connection status"><span class="conn-dot"></span><span class="conn-text">…</span></div>
-  <div class="nav-sep"></div>
-  <button class="btn nav-search" aria-label="Search (Ctrl+K)">
-    ${iconSvg('search', 17)}<span class="nav-label">Search</span><span class="nav-kbd">⌘K</span>
+  <div class="nav-spacer"></div>
+  <button class="nav-search" aria-label="Search places, players and coordinates (Ctrl+K)">
+    ${iconSvg('search', 16)}<span class="nav-search-text">Search places, players, coordinates</span><span class="nav-kbd">Ctrl K</span>
   </button>
-  <button class="btn nav-measure" aria-pressed="false" aria-label="Measure distance">
+  <div class="nav-spacer"></div>
+  <div class="nav-view" role="group" aria-label="View"></div>
+  <div class="nav-sep"></div>
+  <button class="btn nav-measure" aria-pressed="false" aria-label="Measure distance" title="Measure distance">
     ${iconSvg('ruler', 17)}<span class="nav-label">Measure</span>
   </button>
-  <button class="btn nav-waypoints" aria-pressed="false" aria-label="Toggle waypoints">
-    ${iconSvg('waypoint', 17)}<span class="nav-label">Waypoints</span><span class="badge" hidden>0</span>
-  </button>
-  <button class="btn nav-players" aria-pressed="false" aria-label="Toggle player list">
-    ${iconSvg('users', 17)}<span class="nav-label">Players</span><span class="badge" hidden>0</span>
-  </button>
-  <button class="btn nav-layers" aria-pressed="false" aria-label="Toggle layers panel">
-    ${iconSvg('layers', 17)}<span class="nav-label">Layers</span>
-  </button>
-  <button class="btn nav-theme" aria-label="Cycle colour theme">${iconSvg('monitor', 17)}</button>
-  <button class="btn nav-copy" aria-label="Copy link to this view">${iconSvg('link', 17)}</button>
+  <button class="btn nav-copy" aria-label="Copy link to this view" title="Copy link to this view">${iconSvg('link', 17)}</button>
+  <button class="btn nav-settings" aria-label="Map settings" title="Map settings">${iconSvg('settings', 17)}</button>
 `;
 app.appendChild(navbar);
 
@@ -199,11 +193,8 @@ layerPanel.onChange = () => { refreshVisible(); };
 theme.onChange = () => {
   overlay.palette = paletteFromTheme();
   overlayDirty = true;
-  const btn = navbar.querySelector('.nav-theme') as HTMLElement;
-  btn.innerHTML = iconSvg(theme.icon(), 17);
-  btn.setAttribute('aria-label', `Theme: ${theme.mode}. Click to change.`);
+  syncSettings();
 };
-theme.onChange();
 
 // ---------- round-2 features ----------
 const pulse = new Pulse();
@@ -276,7 +267,7 @@ const search = new SearchPalette({
       cam.flyTo(c.x, c.z, Math.max(cam.zoom, 0));
       pulse.trigger(c);
     }
-    if (openPanel !== 'layers') togglePanel('layers');
+    sidebar.open('layers');
   }
 }, app);
 
@@ -387,42 +378,81 @@ async function copyLink(): Promise<void> {
   writeHash();
 }
 
-// ---------- panels ----------
-let openPanel: 'layers' | 'players' | 'waypoints' | null = null;
-function panelFor(which: 'layers' | 'players' | 'waypoints'): { close(): void; root: HTMLElement } {
-  return which === 'layers' ? layerPanel : which === 'players' ? playerPanel : waypoints;
-}
-function navBtn(which: 'layers' | 'players' | 'waypoints'): HTMLElement {
-  return navbar.querySelector(which === 'layers' ? '.nav-layers' : which === 'players' ? '.nav-players' : '.nav-waypoints') as HTMLElement;
-}
-function togglePanel(which: 'layers' | 'players' | 'waypoints'): void {
-  const btn = navBtn(which);
-  if (openPanel === which) {
-    panelFor(which).close();
-    openPanel = null;
-    btn.setAttribute('aria-pressed', 'false');
-    return;
-  }
-  if (openPanel) {
-    panelFor(openPanel).close();
-    navBtn(openPanel).setAttribute('aria-pressed', 'false');
-  }
-  openPanel = which;
-  btn.setAttribute('aria-pressed', 'true');
-  const node = panelFor(which).root;
-  node.classList.remove('closing');
-  app.appendChild(node);
-  if (which === 'waypoints') syncWaypointBadge();
-}
-layerPanel.onClose = () => { if (openPanel === 'layers') togglePanel('layers'); };
-playerPanel.onClose = () => { if (openPanel === 'players') togglePanel('players'); };
-waypoints.onClose = () => { if (openPanel === 'waypoints') togglePanel('waypoints'); };
+// ---------- sidebar & settings ----------
+
+const sidebar = new Sidebar(app);
+sidebar.addTab('layers', 'layers', 'Layers', layerPanel);
+sidebar.addTab('players', 'users', 'Players', playerPanel);
+sidebar.addTab('waypoints', 'waypoint', 'Waypoints', waypoints);
+sidebar.onChange = id => { if (id === 'waypoints') syncWaypointBadge(); };
 
 function syncWaypointBadge(): void {
-  const badge = navbar.querySelector('.nav-waypoints .badge') as HTMLElement;
-  badge.hidden = waypoints.list.length === 0;
-  badge.textContent = String(waypoints.list.length);
+  sidebar.setBadge('waypoints', waypoints.list.length);
 }
+
+const settingsBtn = navbar.querySelector('.nav-settings') as HTMLButtonElement;
+const settingsMenu = new Popover(settingsBtn, 'settings-menu', 'Map settings');
+app.appendChild(settingsMenu.root);
+settingsMenu.root.innerHTML = `
+  <div class="pop-section">
+    <div class="pop-title">Theme</div>
+    <div class="segmented" role="radiogroup" aria-label="Colour theme">
+      <button role="radio" data-theme-mode="system">${iconSvg('monitor', 14)}<span>Auto</span></button>
+      <button role="radio" data-theme-mode="light">${iconSvg('sun', 14)}<span>Light</span></button>
+      <button role="radio" data-theme-mode="dark">${iconSvg('moon', 14)}<span>Dark</span></button>
+    </div>
+  </div>
+  <div class="pop-section">
+    <div class="pop-title">Show on map</div>
+    <label class="pop-switch"><span>${iconSvg('info', 15)}Widgets</span><input type="checkbox" data-pref="widgets" /><i></i></label>
+    <label class="pop-switch"><span>${iconSvg('minimap', 15)}Overview map</span><input type="checkbox" data-pref="minimap" /><i></i></label>
+    <label class="pop-switch"><span>${iconSvg('crosshair', 15)}Coordinates bar</span><input type="checkbox" data-pref="hud" /><i></i></label>
+  </div>
+  <div class="pop-section pop-tools">
+    <div class="pop-title">Tools</div>
+    <button class="pop-action" data-act="measure">${iconSvg('ruler', 15)}<span>Measure distance</span></button>
+    <button class="pop-action" data-act="copy">${iconSvg('link', 15)}<span>Copy link to this view</span></button>
+  </div>
+  <div class="pop-foot"><span class="pop-conn"></span><span class="pop-ver">VibeMAP ${__APP_VERSION__}</span></div>
+`;
+for (const b of settingsMenu.root.querySelectorAll<HTMLButtonElement>('[data-theme-mode]')) {
+  b.addEventListener('click', () => theme.set(b.dataset.themeMode as 'system' | 'light' | 'dark'));
+}
+
+/** Map-chrome visibility preferences, kept per browser. */
+const PREFS = ['widgets', 'minimap', 'hud'] as const;
+type Pref = typeof PREFS[number];
+function prefOn(p: Pref): boolean {
+  try { return localStorage.getItem(`vibemap.show.${p}`) !== '0'; } catch { return true; }
+}
+function applyPref(p: Pref, on: boolean): void {
+  app.classList.toggle(`hide-${p}`, !on);
+}
+for (const input of settingsMenu.root.querySelectorAll<HTMLInputElement>('[data-pref]')) {
+  const p = input.dataset.pref as Pref;
+  input.checked = prefOn(p);
+  applyPref(p, input.checked);
+  input.addEventListener('change', () => {
+    applyPref(p, input.checked);
+    try { localStorage.setItem(`vibemap.show.${p}`, input.checked ? '1' : '0'); } catch { /* blocked */ }
+  });
+}
+
+settingsMenu.root.querySelector('[data-act="measure"]')!.addEventListener('click', () => {
+  settingsMenu.close();
+  (navbar.querySelector('.nav-measure') as HTMLButtonElement).click();
+});
+settingsMenu.root.querySelector('[data-act="copy"]')!.addEventListener('click', () => {
+  settingsMenu.close();
+  void copyLink();
+});
+
+function syncSettings(): void {
+  for (const b of settingsMenu.root.querySelectorAll<HTMLButtonElement>('[data-theme-mode]')) {
+    b.setAttribute('aria-checked', String(b.dataset.themeMode === theme.mode));
+  }
+}
+theme.onChange();
 
 // ---------- world switching ----------
 const worldSelect = navbar.querySelector('.world-select') as HTMLElement;
@@ -592,6 +622,9 @@ function setConn(status: ConnectionStatus): void {
     connecting: 'LINKING', live: 'LIVE', static: 'STATIC', mock: 'DEMO', offline: 'OFFLINE'
   };
   text.textContent = labels[status];
+  const pc = settingsMenu.root.querySelector('.pop-conn') as HTMLElement;
+  pc.className = `pop-conn ${status}`;
+  pc.textContent = { connecting: 'Connecting…', live: 'Live', static: 'Static hosting', mock: 'Demo mode', offline: 'Offline' }[status];
   // Only shown when something needs attention; a permanent "LIVE" badge was noise.
   conn.hidden = status === 'live' || status === 'static' || status === 'mock';
   conn.title = status === 'mock'
@@ -687,7 +720,8 @@ const input = new Input(map, cam, {
     if (editorUI.modalOpen) { editorUI.closeModal(); return; }
     if (measure.hasPoints) { measure.clear(); return; }
     if (popup.open) popup.hide();
-    else if (openPanel) togglePanel(openPanel);
+    else if (settingsMenu.open) settingsMenu.close();
+    else if (sidebar.openId) sidebar.close();
     closeWorldMenu();
   },
   interact() { closeWorldMenu(); closeCtxMenu(); },
@@ -697,9 +731,6 @@ input.setGesture(gesture);
 // Dev-server only (stripped from production builds): lets tests read camera/editor state.
 if (import.meta.env.DEV) (window as unknown as { vm: unknown }).vm = { cam, editor, measure };
 
-navbar.querySelector('.nav-layers')!.addEventListener('click', () => togglePanel('layers'));
-navbar.querySelector('.nav-players')!.addEventListener('click', () => togglePanel('players'));
-navbar.querySelector('.nav-waypoints')!.addEventListener('click', () => togglePanel('waypoints'));
 navbar.querySelector('.nav-search')!.addEventListener('click', () => search.open());
 navbar.querySelector('.nav-measure')!.addEventListener('click', () => {
   if (editor.active) { toast('Leave the editor to use the ruler', 'info'); return; }
@@ -708,10 +739,6 @@ navbar.querySelector('.nav-measure')!.addEventListener('click', () => {
   btn.setAttribute('aria-pressed', String(on));
   btn.classList.toggle('on', on);
   if (on) toast('Click points to measure · double-click to close an area · Esc clears', 'ruler');
-});
-navbar.querySelector('.nav-theme')!.addEventListener('click', () => {
-  const mode = theme.cycle();
-  toast(`Theme: ${mode}`, theme.icon());
 });
 navbar.querySelector('.nav-copy')!.addEventListener('click', () => void copyLink());
 zoombar.querySelector('.zoom-in')!.addEventListener('click', () => cam.zoomBy(0.6));
@@ -882,14 +909,13 @@ async function init(): Promise<void> {
   }
 
   setConn(backend.kind);
+  sidebar.restore();
   backend.subscribe({
     players(ps) {
       lastPlayers = ps;
       playerMarkers.update(ps);
       playerPanel.setPlayers(ps);
-      const badge = navbar.querySelector('.nav-players .badge') as HTMLElement;
-      badge.hidden = ps.length === 0;
-      badge.textContent = String(ps.length);
+      sidebar.setBadge('players', ps.length);
       if (wasFollowing && !ps.some(p => p.uuid === wasFollowing)) stopFollow(true);
     },
     tiles(ev) {

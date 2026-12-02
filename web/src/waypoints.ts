@@ -38,7 +38,7 @@ export class Waypoints {
       if (Array.isArray(raw)) this.list = raw.filter(w => w && typeof w.x === 'number' && typeof w.z === 'number');
     } catch { this.list = []; }
 
-    this.root = el('section', 'panel glass');
+    this.root = el('section', 'panel glass glass-dense');
     this.root.setAttribute('aria-label', 'Your waypoints');
     const head = el('div', 'panel-head');
     const title = el('div', 'panel-title');

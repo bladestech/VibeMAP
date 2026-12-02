@@ -59,9 +59,8 @@ export class TerrainUI {
     this.btnRelief = el('button', 'btn nav-relief', { 'aria-pressed': 'false', 'aria-label': 'Toggle relief hillshade in 2D' }) as HTMLButtonElement;
     this.btnRelief.innerHTML = iconSvg('mountain', 17);
     this.btnRelief.appendChild(el('span', 'nav-label')).textContent = 'Relief';
-    const themeBtn = navbar.querySelector('.nav-theme')!;
-    navbar.insertBefore(this.btn3d, themeBtn);
-    navbar.insertBefore(this.btnRelief, themeBtn);
+    const view = navbar.querySelector('.nav-view') ?? navbar;
+    view.append(this.btn3d, this.btnRelief);
     if (!host.renderer.canTerrain) {
       this.btn3d.disabled = true;
       this.btn3d.title = '3D terrain needs WebGL2 (this browser fell back to 2D)';

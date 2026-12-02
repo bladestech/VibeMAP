@@ -61,10 +61,14 @@ export class Theme {
   }
 
   cycle(): ThemeMode {
-    this.mode = this.mode === 'system' ? 'light' : this.mode === 'light' ? 'dark' : 'system';
-    storageSet('vibemap.theme', this.mode);
-    this.apply();
+    this.set(this.mode === 'system' ? 'light' : this.mode === 'light' ? 'dark' : 'system');
     return this.mode;
+  }
+
+  set(mode: ThemeMode): void {
+    this.mode = mode;
+    storageSet('vibemap.theme', mode);
+    this.apply();
   }
 
   apply(): void {

@@ -1,0 +1,172 @@
+/* ---------- widgets ---------- */
+.widget-corner {
+  position: absolute; z-index: 25; display: flex; flex-direction: column; gap: 10px;
+  pointer-events: none;
+}
+.widget-corner.top_left { top: calc(var(--navbar-h) + 22px); left: 12px; align-items: flex-start; }
+.widget-corner.top_right { top: calc(var(--navbar-h) + 22px); right: 12px; align-items: flex-end; }
+.widget-corner.bottom_left { bottom: 64px; left: 12px; align-items: flex-start; flex-direction: column-reverse; }
+.widget-corner.bottom_right { bottom: 64px; right: 66px; align-items: flex-end; flex-direction: column-reverse; }
+
+.widget {
+  pointer-events: auto;
+  width: 228px;
+  transform-origin: top center;
+  animation: widget-in 0.5s var(--spring) both;
+  overflow: hidden;
+}
+.widget.closing { animation: widget-out 0.22s ease-in both; }
+@keyframes widget-in {
+  0% { opacity: 0; transform: scale(0.86) translateY(-10px); }
+  62% { opacity: 1; transform: scale(1.025) translateY(2px); }
+  100% { transform: none; }
+}
+@keyframes widget-out { to { opacity: 0; transform: scale(0.88); } }
+.widget.world-anchored { position: absolute; left: 0; top: 0; will-change: translate; }
+.widget-head {
+  display: flex; align-items: center; gap: 6px;
+  padding: 9px 10px 7px 13px;
+  cursor: default;
+}
+.widget-title {
+  font: 700 10.5px var(--font); letter-spacing: 0.12em; text-transform: uppercase;
+  color: var(--text-dim); flex: 1;
+}
+.widget-head .btn { height: 24px; min-width: 24px; width: 24px; padding: 0; border-radius: 6px; }
+.widget-head .btn .icon { width: 13px; height: 13px; }
+.widget-collapse .icon { transition: transform 0.3s var(--spring); }
+.widget.collapsed .widget-collapse .icon { transform: rotate(-90deg); }
+.widget-body {
+  padding: 4px 13px 12px; display: flex; flex-direction: column; gap: 8px;
+  overflow: hidden;
+}
+.widget.collapsed .widget-body { display: none; }
+.widget.collapsed { width: auto; min-width: 150px; }
+
+.w-kv { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.w-kv .k { font: 500 11.5px var(--font); color: var(--text-dim); }
+.w-kv .v { font: 700 12px var(--mono); color: var(--text); }
+.w-text { font: 400 12px/1.5 var(--font); color: var(--text); }
+.w-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }
+.w-list li { font: 400 11.5px/1.45 var(--font); padding-left: 13px; position: relative; color: var(--text-dim); }
+.w-list li::before {
+  content: ''; position: absolute; left: 0; top: 6px;
+  width: 5px; height: 5px; border-radius: 2px; background: var(--grass-deep);
+}
+.w-divider { height: 1px; background: var(--border); margin: 2px 0; }
+.w-progress { display: flex; flex-direction: column; gap: 4px; }
+.w-progress-top { display: flex; justify-content: space-between; font: 500 10.5px var(--font); color: var(--text-dim); }
+.w-progress-track {
+  height: 6px; border-radius: 4px; background: var(--hover);
+  border: 1px solid var(--border); overflow: hidden;
+}
+.w-progress-fill {
+  height: 100%; border-radius: 4px;
+  background: linear-gradient(90deg, var(--grass-deep), var(--grass));
+  transition: width 0.6s var(--ease-out);
+  position: relative;
+}
+.w-progress-fill::after {
+  content: ''; position: absolute; inset: 0;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
+  transform: translateX(-100%);
+  animation: shimmer 2.6s ease-in-out infinite;
+}
+@keyframes shimmer { 60%, 100% { transform: translateX(100%); } }
+.w-icon-row { display: flex; align-items: center; gap: 8px; color: var(--grass); }
+
+.rt-link { color: var(--water); text-decoration: none; border-bottom: 1px dotted currentColor; }
+.rt-link:hover { border-bottom-style: solid; }
+
+/* clock widget */
+.w-clock { display: flex; align-items: center; gap: 12px; }
+.clock-dial { width: 74px; height: 74px; flex: none; filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.35)); }
+.clock-info { display: flex; flex-direction: column; gap: 2px; }
+.clock-time { font: 800 20px/1 var(--mono); letter-spacing: 0.02em; }
+.clock-phase { font: 600 10.5px var(--font); letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-dim); display: flex; align-items: center; gap: 5px; }
+.clock-phase .dot { width: 6px; height: 6px; border-radius: 50%; }
+.clock-day { font: 500 10px var(--font); color: var(--text-faint); }
+
+/* weather widget */
+.w-weather { display: flex; align-items: center; gap: 12px; }
+.weather-scene {
+  width: 74px; height: 62px; flex: none; border-radius: 10px; position: relative; overflow: hidden;
+  border: 1px solid var(--border);
+  transition: background 1.2s ease;
+}
+.weather-scene.clear { background: linear-gradient(180deg, #2c6cb8 0%, #79b4e8 70%, #a8d4f0 100%); }
+.weather-scene.rain { background: linear-gradient(180deg, #37424f 0%, #56687a 70%, #6d8093 100%); }
+.weather-scene.thunder { background: linear-gradient(180deg, #1c2230 0%, #333d52 70%, #46536b 100%); }
+.weather-info { display: flex; flex-direction: column; gap: 2px; }
+.weather-state { font: 700 14px var(--font); }
+.weather-desc { font: 500 10.5px/1.4 var(--font); color: var(--text-dim); max-width: 110px; }
+.wx-sun {
+  position: absolute; left: 24px; top: 16px; width: 26px; height: 26px; border-radius: 50%;
+  background: radial-gradient(circle, #ffe9a0 0%, #ffc93c 60%, #ff9d2e 100%);
+  box-shadow: 0 0 18px 4px rgba(255, 200, 60, 0.65);
+  animation: sun-breathe 3.4s ease-in-out infinite;
+}
+@keyframes sun-breathe { 50% { transform: scale(1.08); box-shadow: 0 0 26px 7px rgba(255, 200, 60, 0.8); } }
+.wx-rays { position: absolute; left: 12px; top: 4px; width: 50px; height: 50px; animation: spin 24s linear infinite; }
+.wx-rays line { stroke: rgba(255, 220, 120, 0.75); stroke-width: 2; stroke-linecap: round; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.wx-cloud {
+  position: absolute; width: 44px; height: 17px; border-radius: 10px;
+  background: linear-gradient(180deg, #cfd9e4, #9fb0c2);
+  box-shadow: 0 3px 6px rgba(0, 0, 0, 0.25);
+  animation: cloud-drift 5s ease-in-out infinite alternate;
+}
+.wx-cloud::before {
+  content: ''; position: absolute; left: 8px; top: -9px; width: 18px; height: 18px;
+  border-radius: 50%; background: inherit;
+}
+.wx-cloud::after {
+  content: ''; position: absolute; left: 22px; top: -6px; width: 13px; height: 13px;
+  border-radius: 50%; background: inherit;
+}
+.wx-cloud.c1 { left: 8px; top: 16px; }
+.wx-cloud.c2 { left: 30px; top: 26px; transform: scale(0.72); opacity: 0.85; animation-delay: -2.4s; }
+.weather-scene.thunder .wx-cloud { background: linear-gradient(180deg, #7d8aa0, #525f75); }
+@keyframes cloud-drift { from { margin-left: 0; } to { margin-left: 7px; } }
+.wx-drop {
+  position: absolute; width: 1.5px; height: 8px; border-radius: 1px;
+  background: linear-gradient(180deg, transparent, #bcd8f5);
+  animation: rain-fall linear infinite;
+}
+@keyframes rain-fall {
+  0% { transform: translateY(-10px); opacity: 0; }
+  12% { opacity: 0.9; }
+  100% { transform: translateY(64px); opacity: 0.15; }
+}
+.wx-bolt {
+  position: absolute; left: 30px; top: 22px; color: #ffe066; opacity: 0;
+  filter: drop-shadow(0 0 6px rgba(255, 224, 102, 0.9));
+}
+.weather-scene.thunder .wx-bolt { animation: bolt-flash 4.2s ease-out infinite; }
+@keyframes bolt-flash {
+  0%, 84%, 90%, 100% { opacity: 0; }
+  85%, 87% { opacity: 1; }
+  86%, 88.5% { opacity: 0.2; }
+}
+.wx-flash { position: absolute; inset: 0; background: rgba(255, 255, 240, 0); }
+.weather-scene.thunder .wx-flash { animation: sky-flash 4.2s ease-out infinite; }
+@keyframes sky-flash {
+  0%, 83%, 92%, 100% { background: rgba(255, 255, 240, 0); }
+  85% { background: rgba(255, 255, 240, 0.5); }
+  88% { background: rgba(255, 255, 240, 0.12); }
+}
+
+/* ---------- responsive ---------- */
+@media (max-width: 1280px) {
+  .editing .widget-corner.top_left,
+  .editing .widget-corner.top_right { top: calc(var(--navbar-h) + 82px); }
+}
+@media (max-width: 720px) {
+  .widget-corner.top_right { right: 8px; top: calc(var(--navbar-h) + 16px); }
+  .widget-corner.top_left { left: 8px; top: calc(var(--navbar-h) + 16px); }
+  .widget-corner.bottom_left { left: 8px; bottom: 58px; }
+  .widget-corner.bottom_right { right: 60px; bottom: 58px; }
+  .widget { width: 200px; }
+  .editing .widget-corner.top_left,
+  .editing .widget-corner.top_right { top: calc(var(--navbar-h) + 74px); }
+}
