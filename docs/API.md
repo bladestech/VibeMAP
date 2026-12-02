@@ -23,8 +23,8 @@ nothing it sends can break the page or attack viewers.
 ## Setup
 
 The API is published on [JitPack](https://jitpack.io/#bladestech/VibeMAP) as
-`com.github.bladestech:VibeMAP`. Use a release tag (for example `v0.3.0`) as the version.
-The API module is published from releases after v0.2.0. A commit hash also works for unreleased changes.
+`com.github.bladestech:VibeMAP`. Use a release tag as the version: the API is published from `v0.2.1` on. A commit hash also
+works for unreleased changes.
 
 It is a **compile-only** dependency: the classes come from the VibeMAP plugin on the server,
 so never shade it into your jar.
@@ -39,7 +39,7 @@ repositories {
 
 dependencies {
     compileOnly("io.papermc.paper:paper-api:26.1.2.build.74-stable")
-    compileOnly("com.github.bladestech:VibeMAP:v0.3.0")
+    compileOnly("com.github.bladestech:VibeMAP:v0.2.1")
 }
 ```
 
@@ -52,7 +52,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly 'com.github.bladestech:VibeMAP:v0.3.0'
+    compileOnly 'com.github.bladestech:VibeMAP:v0.2.1'
 }
 ```
 
@@ -69,7 +69,7 @@ dependencies {
 <dependency>
   <groupId>com.github.bladestech</groupId>
   <artifactId>VibeMAP</artifactId>
-  <version>v0.3.0</version>
+  <version>v0.2.1</version>
   <scope>provided</scope>
 </dependency>
 ```

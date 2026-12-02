@@ -1,10 +1,13 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.1] - 2026-12-02
+
+For plugin developers; nothing changes for servers. **Most people only need
+`VibeMAP-0.2.1.jar`**: replace the old jar in `plugins/` and restart.
 
 ### For plugin developers
-- The plugin API is published on JitPack as `com.github.bladestech:VibeMAP`
-  (compile-only), starting with the next release. It lives in its own Gradle module
+- The plugin API is published on JitPack as `com.github.bladestech:VibeMAP:v0.2.1`
+  (compile-only). It lives in its own Gradle module
   (`plugin/api`) and is still bundled into the plugin jar, so servers install one jar as before.
 - New [API guide](docs/API.md): setup for Gradle and Maven, declaring the dependency,
   ownership, threading and lifecycle, every builder, icons, limits and a complete example.
