@@ -3,7 +3,7 @@
 ## [Unreleased]
 
 ### For plugin developers
-- The plugin API is published on JitPack as `com.github.bladestech.VibeMAP:vibemap-api`
+- The plugin API is published on JitPack as `com.github.bladestech:VibeMAP`
   (compile-only), starting with the next release. It lives in its own Gradle module
   (`plugin/api`) and is still bundled into the plugin jar, so servers install one jar as before.
 - New [API guide](docs/API.md): setup for Gradle and Maven, declaring the dependency,

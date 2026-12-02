@@ -5,8 +5,8 @@ plugins {
     `maven-publish`
 }
 
-// Same version as the plugin. On JitPack, GROUP/VERSION come from its build environment so the
-// published coordinates are com.github.bladestech.VibeMAP:vibemap-api:<tag>.
+// Same version as the plugin. On JitPack, GROUP/VERSION come from its build environment; as the
+// repo's only artifact, JitPack serves it as com.github.bladestech:VibeMAP:<tag>.
 group = System.getenv("GROUP")?.let { "$it.VibeMAP" } ?: "dev.vibemap"
 version = System.getenv("VERSION") ?: rootProject.version
 description = "VibeMAP plugin API: layers, markers, widgets and particle effects"

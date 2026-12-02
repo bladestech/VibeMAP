@@ -157,7 +157,7 @@ Add the API from [JitPack](https://jitpack.io/#bladestech/VibeMAP) as a compile-
 
 ```kotlin
 repositories { maven("https://jitpack.io") }
-dependencies { compileOnly("com.github.bladestech.VibeMAP:vibemap-api:v0.3.0") }
+dependencies { compileOnly("com.github.bladestech:VibeMAP:v0.3.0") }
 ```
 
 ```java

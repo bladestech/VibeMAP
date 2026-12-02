@@ -23,7 +23,7 @@ nothing it sends can break the page or attack viewers.
 ## Setup
 
 The API is published on [JitPack](https://jitpack.io/#bladestech/VibeMAP) as
-`com.github.bladestech.VibeMAP:vibemap-api`. Use a release tag (for example `v0.3.0`) as the version.
+`com.github.bladestech:VibeMAP`. Use a release tag (for example `v0.3.0`) as the version.
 The API module is published from releases after v0.2.0. A commit hash also works for unreleased changes.
 
 It is a **compile-only** dependency: the classes come from the VibeMAP plugin on the server,
@@ -39,7 +39,7 @@ repositories {
 
 dependencies {
     compileOnly("io.papermc.paper:paper-api:26.1.2.build.74-stable")
-    compileOnly("com.github.bladestech.VibeMAP:vibemap-api:v0.3.0")
+    compileOnly("com.github.bladestech:VibeMAP:v0.3.0")
 }
 ```
 
@@ -52,7 +52,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly 'com.github.bladestech.VibeMAP:vibemap-api:v0.3.0'
+    compileOnly 'com.github.bladestech:VibeMAP:v0.3.0'
 }
 ```
 
@@ -67,15 +67,15 @@ dependencies {
 </repositories>
 
 <dependency>
-  <groupId>com.github.bladestech.VibeMAP</groupId>
-  <artifactId>vibemap-api</artifactId>
+  <groupId>com.github.bladestech</groupId>
+  <artifactId>VibeMAP</artifactId>
   <version>v0.3.0</version>
   <scope>provided</scope>
 </dependency>
 ```
 
 Javadoc for each version is served by JitPack at
-`https://jitpack.io/com/github/bladestech/VibeMAP/vibemap-api/<version>/javadoc/`.
+`https://jitpack.io/com/github/bladestech/VibeMAP/<version>/javadoc/`.
 
 ### Declare the dependency
 
