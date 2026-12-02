@@ -1,6 +1,10 @@
 # Changelog
 
-## [Unreleased]
+## [0.2.2] - 2026-12-02
+
+Your server's branding on the map, progress for full renders, a pause switch, and a working
+Nether map. **Most people only need `VibeMAP-0.2.2.jar`**: replace the old jar in `plugins/`
+and restart. The separate `vibemap-0.2.2-*` binaries are optional, for rendering without a server.
 
 ### Added
 - **Branding:** set your server's name, tagline, logo, favicon, accent colour and logo link in
@@ -16,6 +20,7 @@
 - The Nether showed only its bedrock roof. Nether worlds are now drawn below the roof, so you
   see the floor, lava lakes and fortresses. Existing Nether tiles are re-rendered once,
   automatically, the first time the new version starts.
+- The Relief button did nothing in 3D (3D always lights the terrain); it now hides in 3D.
 
 ## [0.2.1] - 2026-12-02
 
