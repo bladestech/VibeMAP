@@ -20,8 +20,8 @@ Only the latest release gets fixes while the project is at 0.x.
   `vibemap.editor`, or the console). A code has 60 random bits, works once and expires after 5
   minutes (`web.editor-login-minutes`); it becomes a 24-hour session. Failed logins are limited to
   30 a minute server-wide. Editors can
-  change only editor-owned layers, never plugin layers or widgets. Tokens and sessions are stored
-  only as SHA-256 hashes (`editor_sessions.json`). Console output, and so the server log, does show
+  change only editor-owned layers, never plugin layers; for widgets they only choose which ones
+  visitors see. Codes and sessions are stored only as SHA-256 hashes (`editor_sessions.json`). Console output, and so the server log, does show
   codes from `/vibemap editor` run there; they are useless once used or expired.
 - **Server plugins** using the module API and the server's own world files are trusted.
 
@@ -29,6 +29,7 @@ Only the latest release gets fixes while the project is at 0.x.
 
 - Serve the map over **HTTPS** through a reverse proxy if the editor is used. Sessions are bearer
   tokens; plain HTTP exposes them to anyone on the network path.
-- The daemon has no built-in rate limiting or slow-client timeouts. On a busy public server, put
+- Apart from failed editor logins, the daemon has no built-in rate limiting or slow-client
+  timeouts. On a busy public server, put
   it behind nginx/Caddy, or use `web.mode: static` and serve the files from a web server or CDN.
 - Hide players who shouldn't be tracked with the `vibemap.hidden` permission.

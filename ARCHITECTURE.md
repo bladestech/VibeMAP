@@ -66,7 +66,7 @@ When running under the plugin, it sends the resolved region dir explicitly.
 ## 4. Rust crates: responsibilities and interfaces
 
 General rules for all crates:
-- `#![forbid(unsafe_code)]` except where the crate explicitly permits it (anvil: mmap).
+- `#![forbid(unsafe_code)]` in every library crate (anvil included: it reads region files instead of mapping them).
 - No panics on malformed input: corrupt chunks return `Err` and get skipped with a log line.
 - Reuse buffers. The hot path should not allocate per chunk once warmed up.
 - Every crate has unit tests with synthetic data. No real world files in the repo.
@@ -116,6 +116,8 @@ palette→`BlockId` map. Unpacking is lazy per access. Biomes come from 4×4×4 
 
 ### 4.5 `vibemap-render`
 - **Column walk**: from `surface_y − 1` downward. Invisible → continue. Water → count depth (cap 24), then blend water tint over the floor colour by depth. Translucent → alpha-blend, continue (cap 8). Opaque → stop.
+- **Ceiling** (`RenderOptions::ceiling`): for dimensions with a roof (the Nether, ceiling 127) a column whose surface is above the ceiling starts at the first open block below it, so the map shows the floor. The daemon records each world's render options in `<out>/state/<world>.render-opts` and re-renders a world once when they change.
+- **Height tiles**: next to each colour tile, a 16-bit `.h.png` of terrain heights feeds the 3D view and the 2D relief (see [docs/TERRAIN3D.md](docs/TERRAIN3D.md)).
 - **Shading** (squaremap-like): compare height with the column to the north. Higher = brighter, lower = darker, equal = neutral. Needs one overscan row from the north neighbour chunk, including across region borders.
 - **Tiles**: lod 0 = 1 block per pixel, 512×512 = one region. lod k covers 2^k regions per side, downscaled to 512×512 (box filter that ignores transparent pixels). Default max lod = 6.
 - Tile path: `<out>/tiles/<world>/<lod>/<tx>_<tz>.webp`.
@@ -128,24 +130,28 @@ The model behind the module API, shared by daemon and web server. Serde types:
 - **Marker** (every marker has `id`, `category` (path, optional), `label`, `tooltip`, `popup` (rich text subset), `style`):
   `Point { pos, icon }`, `Polygon { points, holes }` (areas), `Polyline { points }`, `Circle { center, radius }`, `Rect { min, max }`.
 - **Style**: stroke colour/width/opacity, fill colour/opacity, z-index, min/max zoom.
-- **Widget** (custom window on the map, e.g. a clock or weather): `id`, `title`, `anchor` (corner + offset, or world-anchored pos), `components: Vec<Component>`, `refresh`. Components are a **declarative, safe** set: `Text`, `KeyValue`, `Progress`, `Icon`, `Clock { mc_time, ticking }`, `Weather { state }`, `List`, `Divider`. There is no arbitrary HTML/JS, so the UI renders widgets with consistent styling and animation.
+- **Widget** (custom window on the map, e.g. a clock or weather): `id`, `title`, `anchor` (corner + offset, or world-anchored pos), `components: Vec<Component>`, `closable`, `owner`. Components are a **declarative, safe** set: `Text`, `KeyValue`, `Progress`, `Icon`, `Clock { world, ticks, ticking }`, `Weather { world, state }`, `List`, `Divider`. There is no arbitrary HTML/JS, so the UI renders widgets with consistent styling and animation. Admins show or hide each widget in the editor; built-in widgets (owner `VibeMAP`) start hidden, other plugins' widgets start shown, and hidden ones are never sent to viewers (see [docs/EDITOR.md](docs/EDITOR.md)).
 - **Effect** (moving particles, see [docs/EFFECTS.md](docs/EFFECTS.md)): `id`, `world`, `label`, `owner`, zoom range, a `look`, and one of `Field { min, max, cols, rows, u, v }`, `Emitter { pos, rate, lifetime, direction, spread, speed, drift, radius }`, `Path { points, speed, spacing, reverse, both_ways, closed }`. The browser simulates them; deltas go to the effect's world.
-- A `MarkerStore` applies ops (`upsert_layer`, `remove_layer`, `upsert_marker`, `remove_marker`, `upsert_widget`, `remove_widget`, `upsert_effect`, `remove_effect`) and emits deltas. It is persisted to `markers.json` so the map works after a restart.
+- A `MarkerStore` applies ops (`upsert_layer`, `remove_layer`, `upsert_marker`, `remove_marker`, `set_markers`, `upsert_widget`, `remove_widget`, `upsert_effect`, `remove_effect`, `remove_owner`) and emits deltas. It is persisted to `markers.json` (with the editor's widget visibility choices) so the map works after a restart.
 
 ### 4.7 `vibemap-web`
 axum + tokio. Routes:
-- `GET /` and static assets: the UI, embedded via `rust-embed` from `web/dist`.
-- `GET /api/settings`: worlds, spawn, max lod, tile size, format, UI options.
+- `GET /` and static assets: the UI, embedded via `rust-embed` from `web/dist`. Any other path without a file extension (including the editor page, `/editor`) serves the UI too.
+- `GET /api/settings`: worlds, spawn, max lod, tile size, format, UI options (branding), `editor`, `heights`.
 - `GET /tiles/{world}/{lod}/{x}_{z}.{ext}`: from disk, `ETag` + `Cache-Control`.
-- `GET /api/markers/{world}`: layers + markers snapshot. `GET /api/widgets`: widgets snapshot.
+- `GET /branding/{file}`: server branding images from `<out>/branding/` (image types only, 4 MiB cap).
+- `GET /api/markers/{world}`: layers + markers snapshot. `GET /api/widgets`: shown widgets. `GET /api/players`: player snapshot.
 - `GET /api/live` (SSE): events `players`, `tiles` (invalidated tile keys, so clients crossfade in fresh tiles), `markers` (deltas), `widgets` (deltas).
+- `/api/editor/*`: login, session, ops and widget visibility for the admin editor ([docs/EDITOR.md](docs/EDITOR.md)).
 - **Static mode** (`web.mode = "static"`): writes `settings.json`, `markers/<world>.json`, `widgets.json` and `players.json` (every 1 s) into the output dir for nginx/CDN hosting. The UI falls back to polling when SSE is unavailable.
 
 ### 4.8 `vibemap` (binary)
-Subcommands: `render <world-dir> --out <dir> [--threads N] [--palette f]`, `daemon --config <file>`,
-`serve --out <dir>`, `colorgen --client-jar <jar> -o palette.json`.
+Subcommands: `render <world-dir> --out <dir> [--world-name n] [--dimension d] [--threads N] [--palette f] [--format webp|png] [--max-lod k] [--force] [--no-heights]`,
+`daemon` (configured by the plugin's `hello` on stdin), `serve --out <dir> [--bind addr]`,
+`colorgen --client-jar <jar> -o palette.json`, `bench <world-dir>`.
 - **Scheduler**: rayon pool for rendering, tokio runtime for web + protocol I/O.
 - **Render state**: `<out>/state/<world>.bin` holds per-region `[u32; 1024]` last-rendered chunk timestamps. On startup, a full scan compares the state against region headers and queues stale chunks.
+- **Pause**: while tile updates are paused, dirty hints accumulate and a running pass holds between region batches; resuming continues where it was.
 - **Dirty handling**: dirty hints are recorded. Every `recheck_interval` (default 5 s) the region headers of hinted regions are re-read, and chunks whose timestamp advanced are rendered.
 
 ## 5. Plugin ⇄ daemon protocol (v1)
@@ -156,34 +162,36 @@ stderr = free-form logs. Every message has `"t"` (type).
 Plugin → daemon:
 | t | fields |
 |---|---|
-| `hello` | `protocol: 1`, `plugin_version`, `out_dir`, `web: {bind, port, mode}`, `palette_path`, `worlds: [{name, dimension, region_dir, min_y, height, spawn: [x,y,z]}]` |
+| `hello` | `protocol: 1`, `plugin_version`, `out_dir`, `web: {bind, port, mode, public_url?, editor_login_minutes?}`, `palette_path`, `worlds: [{name, dimension, region_dir, min_y, height, spawn: [x,y,z]}]`, `ui`, `render_threads`, `paused?` |
 | `dirty` | `world`, `chunks: [[cx,cz], …]` (batched, ≤ 1/s) |
 | `saved` | `world` (autosave finished, recheck now) |
 | `players` | `players: [{uuid, name, world, x, y, z, yaw, health, armor}]` (every 500 ms) |
 | `world_info` | `world`, `time`, `weather: "clear"|"rain"|"thunder"` (every 1 s, drives built-in clock/weather widgets) |
 | `markers` | `ops: [MarkerOp, …]` (§4.6) |
-| `command` | `id`, `cmd: "render_full"|"render_radius"|"pause"|"resume"|"status"`, `args` |
+| `ui` | `ui` (branding and UI options after `/vibemap reload`) |
+| `command` | `id`, `cmd: "render_full"|"render_radius"|"pause"|"resume"|"status"|"editor_link"`, `args` |
 | `shutdown` | — |
 
 Daemon → plugin:
 | t | fields |
 |---|---|
 | `ready` | `protocol: 1`, `version`, `url` |
-| `progress` | `world`, `done`, `total`, `rate` |
-| `reply` | `id`, `ok`, `message` |
+| `progress` | `world`, `done`, `total`, `rate`, `job?` (the command id of a forced render) |
+| `render_done` | `job`, `world`, `regions`, `rendered`, `chunks`, `secs`, `cancelled`, `error?` (end of a forced render) |
+| `reply` | `id`, `ok`, `message` (`editor_link`: JSON `{url, code, minutes}`) |
 | `log` | `level`, `msg` |
 
 ## 6. Plugin (Java, Paper 26.x API, Java 25)
 - `paper-plugin.yml`, compiled against `paper-api 26.1.2`. Purpur works because it is Paper-API compatible.
 - Natives are bundled at `natives/{windows-x86_64/vibemap.exe, linux-x86_64/vibemap}`, extracted to the data folder (by hash), spawned, and supervised with exponential-backoff restarts.
 - Dirty events: block place/break/burn/explode/fade/form/grow/spread, pistons, structure grow, fluid flow, entity change block, chunk populate/generate. Collected into a concurrent set and flushed every 1 s.
-- Commands: `/vibemap render <world> [radius]`, `/vibemap status`, `/vibemap pause|resume`, `/vibemap reload`.
-- **Public API** (`plugin/api`, its own Gradle module published on JitPack as `vibemap-api` and bundled into the plugin jar; guide in [docs/API.md](docs/API.md); `VibeMapAPI` via Bukkit `ServicesManager`): builders for layers, categories, markers (point/area/line/circle/rect) and widgets. Calls are thread-safe and coalesced into `markers` ops.
+- Commands: `/vibemap render <world> [radius]` (with a progress boss bar for whoever started it), `/vibemap status`, `/vibemap pause|resume` (the pause survives restarts), `/vibemap reload`, `/vibemap editor [name]`.
+- **Public API** (`plugin/api`, its own Gradle module published on JitPack as `com.github.bladestech:VibeMAP` and bundled into the plugin jar; guide in [docs/API.md](docs/API.md); `VibeMapAPI` via Bukkit `ServicesManager`): builders for layers, categories, markers (point/area/line/circle/rect), widgets and particle effects. Calls are thread-safe and coalesced into `markers` ops.
 - Palette export on first start (and when the server version changes): `palette.json` from map colours + biome registry.
 
 ## 7. Performance principles
 1. Never touch the server main thread for rendering. The plugin does O(1) work per event.
-2. mmap + parallel decompression, per-thread reusable buffers.
+2. Whole-file region reads + parallel decompression, per-thread reusable buffers.
 3. Skip, don't parse: NBT traversal skips unneeded subtrees; sections unpack lazily.
 4. Heightmaps let us jump straight to the surface.
 5. Incremental everything: timestamp-diffed chunks, patched tiles, ancestor-only pyramid rebuilds.

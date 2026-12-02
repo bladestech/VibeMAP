@@ -86,10 +86,13 @@ Widgets button lists them with a switch each.
 
 ## 4. Protocol additions (plugin ⇄ daemon)
 
-- `CommandKind::EditorLink` (`"editor_link"`), args `{player, uuid}` → reply message is the URL.
-- `hello.web.public_url: Option<String>`.
+- `CommandKind::EditorLink` (`"editor_link"`), args `{player, uuid?}` → the reply message is the
+  JSON string `{"url", "code", "minutes"}` (§2).
+- `hello.web.public_url: Option<String>`, `hello.web.editor_login_minutes: Option<u32>`.
 - Daemon → plugin: `{"t":"log","level":"info","msg":"editor <player> applied N ops"}` is enough.
 
-## 5. UI (built by Qwen)
+## 5. UI
 
-See `web/BRIEF2.md`.
+The editor UI was first built by Qwen from [docs/ui-briefs/BRIEF2.md](ui-briefs/BRIEF2.md) (a
+historical brief: its `#editor=` login is gone). Today it lives in `web/src/editor.ts` (state and
+API calls) and `web/src/editui.ts` (toolbar, login, layer manager, Widgets panel, property sheet).
