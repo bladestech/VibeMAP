@@ -385,6 +385,7 @@ sidebar.addTab('layers', 'layers', 'Layers', layerPanel);
 sidebar.addTab('players', 'users', 'Players', playerPanel);
 sidebar.addTab('waypoints', 'waypoint', 'Waypoints', waypoints);
 sidebar.onChange = id => { if (id === 'waypoints') syncWaypointBadge(); };
+waypoints.onListChange = syncWaypointBadge;
 
 function syncWaypointBadge(): void {
   sidebar.setBadge('waypoints', waypoints.list.length);
@@ -411,6 +412,7 @@ settingsMenu.root.innerHTML = `
   <div class="pop-section pop-tools">
     <div class="pop-title">Tools</div>
     <button class="pop-action" data-act="measure">${iconSvg('ruler', 15)}<span>Measure distance</span></button>
+    <button class="pop-action" data-act="relief">${iconSvg('mountain', 15)}<span>Relief shading</span></button>
     <button class="pop-action" data-act="copy">${iconSvg('link', 15)}<span>Copy link to this view</span></button>
   </div>
   <div class="pop-foot"><span class="pop-conn"></span><span class="pop-ver">VibeMAP ${__APP_VERSION__}</span></div>
@@ -441,6 +443,10 @@ for (const input of settingsMenu.root.querySelectorAll<HTMLInputElement>('[data-
 settingsMenu.root.querySelector('[data-act="measure"]')!.addEventListener('click', () => {
   settingsMenu.close();
   (navbar.querySelector('.nav-measure') as HTMLButtonElement).click();
+});
+settingsMenu.root.querySelector('[data-act="relief"]')!.addEventListener('click', () => {
+  settingsMenu.close();
+  (navbar.querySelector('.nav-relief') as HTMLButtonElement | null)?.click();
 });
 settingsMenu.root.querySelector('[data-act="copy"]')!.addEventListener('click', () => {
   settingsMenu.close();
@@ -560,7 +566,8 @@ function stopFollow(notify = true): void {
   if (notify) toast('Follow stopped', 'info');
 }
 playerMarkers.onFollow = uuid => startFollow(uuid);
-playerPanel.onFollow = uuid => startFollow(uuid);
+// Clicking the followed player's row again stops following.
+playerPanel.onFollow = uuid => { if (wasFollowing === uuid) stopFollow(); else startFollow(uuid); };
 
 // ---------- live data ----------
 function applyMarkerOps(ops: MarkerOp[]): void {

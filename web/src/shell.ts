@@ -115,7 +115,8 @@ export class Sidebar {
   private syncInset(): void {
     // Rail (56) + gaps; plus the panel (320 + 8) when open. Phones ignore it (CSS).
     const inset = 12 + 56 + 10 + (this.current ? 320 + 10 : 0);
-    this.app.style.setProperty('--left-inset', `${inset}px`);
+    // A separate name: an inline --left-inset would beat the phone media rule in CSS.
+    this.app.style.setProperty('--sidebar-inset', `${inset}px`);
   }
 }
 

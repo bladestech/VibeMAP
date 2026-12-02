@@ -3,6 +3,7 @@ import type { Waypoint, HashPin, Pos } from './types';
 import { el, uid, storageGet, storageSet, cssVar, parseColor, rgba, formatInt } from './util';
 import { iconSvg, iconPath2D, MARKER_ICONS, hasIcon } from './icons';
 import { toast, closeAnimated } from './ui';
+import { panelHead, emptyState, dimension } from './panels';
 
 export interface WaypointHost {
   cam: Camera;
@@ -28,6 +29,8 @@ export class Waypoints {
   private sub: HTMLElement;
   private hashPin: HashPin | null = null;
   onClose: (() => void) | null = null;
+  /** Fires after the list changes (add, edit, delete), e.g. to refresh the rail badge. */
+  onListChange: (() => void) | null = null;
   private modal: HTMLElement | null = null;
 
   constructor(host: WaypointHost, app: HTMLElement) {
@@ -38,27 +41,31 @@ export class Waypoints {
       if (Array.isArray(raw)) this.list = raw.filter(w => w && typeof w.x === 'number' && typeof w.z === 'number');
     } catch { this.list = []; }
 
-    this.root = el('section', 'panel glass glass-dense');
+    this.root = el('section', 'panel glass glass-dense panel-waypoints');
     this.root.setAttribute('aria-label', 'Your waypoints');
-    const head = el('div', 'panel-head');
-    const title = el('div', 'panel-title');
-    title.innerHTML = iconSvg('waypoint', 15);
-    title.appendChild(el('span')).textContent = 'Waypoints';
-    head.appendChild(title);
-    this.sub = el('span', 'panel-sub');
-    head.appendChild(this.sub);
-    const close = el('button', 'btn panel-close');
-    close.innerHTML = iconSvg('x', 15);
-    close.setAttribute('aria-label', 'Close waypoints panel');
-    close.addEventListener('click', () => this.onClose?.());
-    head.appendChild(close);
+    const { head, sub, actions } = panelHead('waypoint', 'Waypoints', 'Close waypoints panel', () => this.onClose?.());
+    this.sub = sub;
+    const addBtn = el('button', 'btn panel-action', {
+      type: 'button', 'aria-label': 'Add waypoint at map centre', title: 'Add at map centre'
+    });
+    addBtn.innerHTML = iconSvg('plus', 16);
+    addBtn.addEventListener('click', () => this.addAtCentre());
+    actions.insertBefore(addBtn, actions.firstChild);
     this.root.appendChild(head);
     this.body = el('div', 'panel-body');
     this.root.appendChild(this.body);
     this.render();
   }
 
-  private save(): void { storageSet(KEY, JSON.stringify(this.list)); }
+  private save(): void {
+    storageSet(KEY, JSON.stringify(this.list));
+    this.onListChange?.();
+  }
+
+  private addAtCentre(): void {
+    const wp = this.add(this.host.cam.cx, this.host.cam.cz, this.host.world());
+    this.host.pulse({ x: wp.x, z: wp.z });
+  }
 
   setHashPin(pin: HashPin | null): void { this.hashPin = pin; }
 
@@ -102,38 +109,51 @@ export class Waypoints {
   private render(): void {
     const scroll = this.body.scrollTop;
     this.body.textContent = '';
-    this.sub.textContent = `${this.list.length} saved`;
-    if (!this.list.length) {
-      const empty = el('div', 'tree-empty');
-      empty.textContent = 'No waypoints yet. Right-click the map to add one.';
+    const n = this.list.length;
+    this.sub.textContent = n === 0 ? 'Saved in this browser' : `${n} saved`;
+    if (!n) {
+      const empty = emptyState('waypoint', 'No waypoints yet', 'Right-click the map, or press + to drop one at the centre.');
       this.body.appendChild(empty);
       return;
     }
+    const ul = el('ul', 'wp-list');
     for (const wp of this.list) {
-      const row = el('div', 'wp-row');
+      const row = el('li', 'wp-row');
+      row.style.setProperty('--wp', wp.color);
+      // The whole left part is one "go" button; actions sit beside it.
+      const go = el('button', 'wp-go', { type: 'button', 'aria-label': `Go to ${wp.name}` });
       const dot = el('span', 'wp-dot');
-      dot.style.background = wp.color;
-      dot.innerHTML = iconSvg(hasIcon(wp.icon) ? wp.icon : 'waypoint', 13);
-      row.appendChild(dot);
-      const meta = el('div', 'wp-meta');
-      const name = el('button', 'wp-name');
+      dot.innerHTML = iconSvg(hasIcon(wp.icon) ? wp.icon : 'waypoint', 14);
+      go.appendChild(dot);
+      const meta = el('span', 'wp-meta');
+      const name = el('span', 'wp-name');
       name.textContent = wp.name;
-      name.title = 'Go to waypoint';
-      name.addEventListener('click', () => this.go(wp));
+      name.title = wp.name;
       meta.appendChild(name);
-      meta.appendChild(el('div', 'wp-coords')).textContent = `${wp.world} · ${formatInt(wp.x)}, ${formatInt(wp.z)}`;
-      row.appendChild(meta);
+      const line = el('span', 'wp-coords');
+      const dim = dimension(wp.world);
+      const w = line.appendChild(el('span', 'wp-world'));
+      w.textContent = dim.label;
+      w.dataset.dim = dim.kind;
+      line.appendChild(el('span', 'wp-xz')).textContent = `${formatInt(wp.x)}, ${formatInt(wp.z)}`;
+      meta.appendChild(line);
+      go.appendChild(meta);
+      go.addEventListener('click', () => this.go(wp));
+      row.appendChild(go);
       const actions = el('div', 'wp-actions');
-      const share = el('button', 'btn wp-btn'); share.innerHTML = iconSvg('link', 14); share.title = 'Copy share link';
-      share.addEventListener('click', () => this.share(wp));
-      const edit = el('button', 'btn wp-btn'); edit.innerHTML = iconSvg('edit', 14); edit.title = 'Edit';
-      edit.addEventListener('click', () => this.openEditor(wp));
-      const del = el('button', 'btn wp-btn danger'); del.innerHTML = iconSvg('trash', 14); del.title = 'Delete';
-      del.addEventListener('click', () => { this.remove(wp.id); toast('Waypoint deleted', 'trash'); });
-      actions.appendChild(share); actions.appendChild(edit); actions.appendChild(del);
+      const btn = (icon: string, label: string, cls = '') => {
+        const b = el('button', 'btn wp-btn' + cls, { type: 'button', 'aria-label': `${label}: ${wp.name}`, title: label });
+        b.innerHTML = iconSvg(icon, 14);
+        actions.appendChild(b);
+        return b;
+      };
+      btn('link', 'Copy share link').addEventListener('click', () => this.share(wp));
+      btn('edit', 'Edit').addEventListener('click', () => this.openEditor(wp));
+      btn('trash', 'Delete', ' danger').addEventListener('click', () => { this.remove(wp.id); toast('Waypoint deleted', 'trash'); });
       row.appendChild(actions);
-      this.body.appendChild(row);
+      ul.appendChild(row);
     }
+    this.body.appendChild(ul);
     this.body.scrollTop = scroll;
   }
 

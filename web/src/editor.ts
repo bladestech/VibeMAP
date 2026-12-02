@@ -955,9 +955,9 @@ export class EditorController {
   drawExtra(ctx: CanvasRenderingContext2D, cam: Camera): void {
     if (!this.active) return;
     const grass = cssVar('--grass') || '#34d562';
-    const amber = cssVar('--amber') || '#f5a623';
-    const diamond = cssVar('--diamond') || '#4fd6e0';
-    const red = cssVar('--redstone') || '#e5484d';
+    const amber = cssVar('--amber') || '#ffb224';
+    const diamond = cssVar('--diamond') || '#3ee6d8';
+    const red = cssVar('--redstone') || '#ff5c5c';
     const X = (x: number) => cam.worldToScreenX(x);
     const Y = (z: number) => cam.worldToScreenY(z);
 
@@ -1029,10 +1029,10 @@ export class EditorController {
         const hot = 1000 + i === this.hoverHandle;
         const r = hot ? 7 : 5.5;
         ctx.beginPath(); ctx.arc(mx, my, r + 1.5, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(8,12,10,0.75)'; ctx.fill();
+        ctx.fillStyle = 'rgba(5,11,7,0.78)'; ctx.fill();
         ctx.beginPath(); ctx.arc(mx, my, r, 0, Math.PI * 2);
         ctx.fillStyle = hot ? amber : rgba(dia, 0.95); ctx.fill();
-        ctx.strokeStyle = '#0b120e'; ctx.lineWidth = 1.6;
+        ctx.strokeStyle = '#070e09'; ctx.lineWidth = 1.6;
         ctx.beginPath();
         ctx.moveTo(mx - r * 0.5, my); ctx.lineTo(mx + r * 0.5, my);
         ctx.moveTo(mx, my - r * 0.5); ctx.lineTo(mx, my + r * 0.5);
@@ -1048,7 +1048,7 @@ export class EditorController {
           ctx.fillStyle = rgba(parseColor(amber)!, 0.22); ctx.fill();
         }
         ctx.beginPath(); ctx.arc(hx, hy, r + 2, 0, Math.PI * 2);
-        ctx.fillStyle = 'rgba(8,12,10,0.8)'; ctx.fill();
+        ctx.fillStyle = 'rgba(5,11,7,0.82)'; ctx.fill();
         ctx.beginPath(); ctx.arc(hx, hy, r, 0, Math.PI * 2);
         ctx.fillStyle = '#ffffff'; ctx.fill();
         ctx.lineWidth = 2.5;
@@ -1111,27 +1111,41 @@ export class EditorController {
     return narrow ? 'Tap to place the first corner' : 'Click to place the first corner · drag to move the map';
   }
 
+  /** #app, for the sidebar inset (looked up once). */
+  private appElCache: HTMLElement | null | undefined;
+  private get appEl(): HTMLElement | null {
+    if (this.appElCache === undefined) this.appElCache = document.getElementById('app');
+    return this.appElCache;
+  }
+
   private drawHint(ctx: CanvasRenderingContext2D, cam: Camera): void {
     const narrow = cam.width < 900;
-    const text = this.hintText(narrow);
+    let text = this.hintText(narrow);
     if (!text) return;
     ctx.save();
     ctx.font = '600 11.5px system-ui, sans-serif';
-    // Wide screens: stay clear of the bottom-left widgets and the minimap (~270px each side).
-    const room = cam.width - (narrow ? 24 : 540);
+    // Wide screens: centre in the free map area (right of the sidebar rail/panel; the
+    // inline --left-inset is a cheap read, no style recalc) and stay clear of the
+    // bottom-left widgets and the minimap (~270px each side).
+    const inset = narrow ? 0 : Math.max(0, parseFloat(this.appEl?.style.getPropertyValue('--sidebar-inset') ?? '') || 0);
+    const free = cam.width - inset;
+    const room = Math.max(160, free - (narrow ? 24 : 540 - inset / 2));
+    // Too long for the free strip (sidebar panel open): use the short wording.
+    if (!narrow && ctx.measureText(text).width + 22 > room) text = this.hintText(true) || text;
     const w = Math.min(ctx.measureText(text).width + 22, room);
     const h = 26;
-    const x = (cam.width - w) / 2;
+    const cx = inset + free / 2;
+    const x = cx - w / 2;
     const y = cam.height - (narrow ? 112 : 96);
-    ctx.fillStyle = 'rgba(12,16,14,0.82)';
-    ctx.strokeStyle = 'rgba(111,212,79,0.35)';
+    ctx.fillStyle = 'rgba(7,14,9,0.86)';
+    ctx.strokeStyle = 'rgba(52,213,98,0.38)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.roundRect(x, y, w, h, 13);
     ctx.fill(); ctx.stroke();
-    ctx.fillStyle = '#dff5e5';
+    ctx.fillStyle = '#e4f1e7';
     ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(text, cam.width / 2, y + h / 2, w - 16);
+    ctx.fillText(text, cx, y + h / 2, w - 16);
     ctx.restore();
   }
 
@@ -1149,7 +1163,7 @@ export class EditorController {
   private dot(ctx: CanvasRenderingContext2D, x: number, y: number, r: number, color: string): void {
     ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2);
     ctx.fillStyle = rgba(parseColor(color)!, 1); ctx.fill();
-    ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(10,14,12,0.85)'; ctx.stroke();
+    ctx.lineWidth = 1.5; ctx.strokeStyle = 'rgba(5,11,7,0.85)'; ctx.stroke();
   }
 
   private badge(ctx: CanvasRenderingContext2D, x: number, y: number, text: string): void {
@@ -1159,8 +1173,8 @@ export class EditorController {
     const w = ctx.measureText(text).width + 14;
     const bx = clamp(x, 6, this.host.cam.width - w - 6);
     const by = clamp(y, 18, this.host.cam.height - 8);
-    ctx.fillStyle = 'rgba(12,16,14,0.86)';
-    ctx.strokeStyle = 'rgba(111,212,79,0.4)';
+    ctx.fillStyle = 'rgba(7,14,9,0.88)';
+    ctx.strokeStyle = 'rgba(52,213,98,0.42)';
     ctx.lineWidth = 1;
     const r = 6;
     ctx.beginPath();
@@ -1170,7 +1184,7 @@ export class EditorController {
     ctx.arcTo(bx, by + 4, bx, by - 14, r);
     ctx.arcTo(bx, by - 14, bx + w, by - 14, r);
     ctx.closePath(); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = '#eafff0';
+    ctx.fillStyle = '#e4f1e7';
     ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
     ctx.fillText(text, bx + 7, by - 5);
     ctx.restore();

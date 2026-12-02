@@ -67,8 +67,10 @@ export class PlayerMarkers {
     wedge.setAttribute('viewBox', '0 0 28 28');
     wedge.setAttribute('width', '28');
     wedge.setAttribute('height', '28');
-    wedge.style.position = 'absolute';
-    wedge.innerHTML = '<path d="M14 27 L9.5 17 L18.5 17 Z" fill="rgba(111,212,79,0.95)" stroke="rgba(7,11,9,0.7)" stroke-width="1"/>';
+    wedge.setAttribute('class', 'pm-wedge');
+    wedge.setAttribute('aria-hidden', 'true');
+    // Coloured by CSS (--grass) so it follows the theme.
+    wedge.innerHTML = '<path d="M14 27.5 L9 17.5 Q14 19.5 19 17.5 Z" stroke-width="1.2" stroke-linejoin="round"/>';
     rot.appendChild(wedge);
     const head = el('img', 'pm-head', { src: avatarDataUrl(p.uuid), alt: '', width: '16', height: '16' });
     rot.appendChild(head);

@@ -1,107 +1,245 @@
+/* ============================================================
+   Terrain chrome (terrainui.ts) and the overview minimap (minimap.ts)
+   ============================================================ */
 
+/* ---------- navbar: [2D | 3D] segmented control ---------- */
+.view-seg {
+  position: relative; display: grid; grid-template-columns: 1fr 1fr; flex: none;
+  height: 36px; padding: 3px; border-radius: 10px;
+  background: var(--hover); border: 1px solid var(--border);
+}
+.view-seg-thumb {
+  position: absolute; top: 3px; bottom: 3px; left: 3px; width: calc(50% - 3px);
+  border-radius: 7px; pointer-events: none;
+  background: var(--surface-solid);
+  box-shadow: var(--shadow-sm), inset 0 0 0 1px var(--border-strong), 0 0 12px var(--glow);
+  transition: transform 0.34s var(--spring), box-shadow 0.2s ease;
+}
+.view-seg[data-mode='3d'] .view-seg-thumb {
+  transform: translateX(100%);
+  box-shadow: var(--shadow-sm), inset 0 0 0 1px rgba(62, 230, 216, 0.4), 0 0 12px rgba(62, 230, 216, 0.22);
+}
+/* Higher specificity than the shell's legacy .nav-3d.on rule. */
+.nav-view .view-seg .view-seg-btn {
+  position: relative; z-index: 1; min-width: 38px; height: 28px; padding: 0 10px;
+  border: 0; border-radius: 7px; background: transparent; box-shadow: none;
+  color: var(--text-dim); font: 700 12px var(--font); letter-spacing: 0.02em;
+  cursor: pointer; transition: color 0.15s ease, transform 0.22s var(--spring);
+}
+.nav-view .view-seg .view-seg-btn:hover:not(:disabled) { color: var(--text); }
+.nav-view .view-seg .view-seg-btn:active:not(:disabled) { transform: scale(0.94); }
+.nav-view .view-seg .view-seg-btn:focus-visible { outline: 2px solid var(--grass); outline-offset: 0; }
+.nav-view .view-seg .view-seg-btn[aria-pressed='true'] { color: var(--grass); cursor: default; }
+.nav-view .view-seg .nav-3d[aria-pressed='true'] { color: var(--diamond); }
+.nav-view .view-seg .view-seg-btn:disabled { color: var(--text-faint); opacity: 0.6; cursor: not-allowed; }
+
+/* Relief: a plain toggle beside the segment (amber "on" comes from shell.css). */
+.nav-view .nav-relief { height: 36px; padding: 0 10px; gap: 6px; }
+.nav-view .nav-relief:disabled { opacity: 0.45; cursor: not-allowed; transform: none; background: transparent; }
+
+/* ---------- terrain dock ----------
+   Centred in the free strip between --left-inset (rail + open panel) and the
+   minimap + zoom bar on the right, one row above the coordinates HUD. */
 .terrain-dock {
-  /* Auto-margin centring; see .editor-enter for why not translateX(-50%). */
-  /* One row up (clear of the coordinates HUD), and narrow enough to clear the
-     minimap + zoom bar (~254px) on either side; wider content scrolls in .td-scroll. */
-  position: absolute; left: 0; right: 0; margin-inline: auto; width: fit-content; bottom: 60px;
-  z-index: 32; display: flex; align-items: stretch; gap: 12px; padding: 10px 14px;
-  max-width: min(980px, calc(100% - 540px));
-  animation: rise-in 0.45s var(--spring) backwards;
+  --dock-r: 260px;
+  position: absolute; z-index: 32;
+  left: var(--left-inset, 78px); right: var(--dock-r); bottom: 60px;
+  margin-inline: auto; width: fit-content;
+  display: flex; flex-direction: column; gap: 0; padding: 5px;
+  border-radius: 13px;
+  animation: td-in 0.42s var(--spring) backwards;
+  transition: left 0.32s var(--ease-out);
 }
 .terrain-dock[hidden] { display: none; }
+@keyframes td-in { from { opacity: 0; transform: translateY(12px) scale(0.96); } }
+/* Minimap folded/hidden: only the zoom bar is left on the right. */
+.minimap-collapsed .terrain-dock, .hide-minimap .terrain-dock { --dock-r: 64px; }
+.hide-hud .terrain-dock { bottom: 12px; }
+
+/* Bar */
+.td-bar { display: flex; align-items: center; gap: 4px; min-width: 0; }
+.td-badge {
+  display: inline-flex; align-items: center; gap: 6px; height: 32px; padding: 0 8px 0 7px;
+  font: 700 10px var(--font); letter-spacing: 0.1em; text-transform: uppercase; color: var(--amber);
+}
+.td-badge[hidden] { display: none; }
+.td-sep { width: 1px; height: 20px; margin: 0 3px; background: var(--border); flex: none; }
+.terrain-dock[data-mode='2d'] .td-3d { display: none; }
+
 .td-compass {
-  background: none; border: none; padding: 0; margin: 0; cursor: pointer;
-  flex: none; align-self: center; border-radius: 50%; line-height: 0;
+  flex: none; width: 36px; height: 36px; padding: 1px; margin: 0;
+  border: 0; border-radius: 50%; background: none; cursor: pointer; line-height: 0;
   transition: transform 0.25s var(--spring), filter 0.2s;
 }
-.td-compass:hover { transform: scale(1.08); filter: drop-shadow(0 0 8px var(--glow)); }
-.td-compass:active { transform: scale(0.94); }
-.td-scroll {
-  display: flex; gap: 16px; overflow-x: auto; overscroll-behavior-x: contain;
-  min-width: 0; padding-bottom: 3px; scrollbar-width: thin;
-}
-.td-scroll::-webkit-scrollbar { height: 5px; }
-.td-group { display: flex; flex-direction: column; gap: 7px; flex: none; }
-.td-group + .td-group { border-left: 1px solid var(--border); padding-left: 16px; }
-.td-group[hidden] { display: none; }
-.td-title {
-  font: 700 9.5px var(--font); letter-spacing: 0.12em; text-transform: uppercase;
-  color: var(--text-faint);
-}
-.td-slider { display: flex; flex-direction: column; gap: 2px; }
-.td-slider.disabled { opacity: 0.55; }
+.td-compass:hover { transform: scale(1.08); filter: drop-shadow(0 0 6px var(--glow)); }
+.td-compass:active { transform: scale(0.93); }
+.td-compass:focus-visible { outline: 2px solid var(--grass); outline-offset: 1px; border-radius: 50%; }
+.tdc-face { fill: var(--surface-solid); stroke: var(--border-strong); stroke-width: 1.2; }
+.tdc-ticks { stroke: var(--text-faint); stroke-width: 1.4; stroke-linecap: round; fill: none; }
+.tdc-n { fill: var(--redstone); }
+.tdc-s { fill: var(--text-dim); }
+.tdc-hub { fill: var(--surface-solid); stroke: var(--text); stroke-width: 1; }
+
+.td-icon { width: 32px; height: 32px; min-width: 32px; padding: 0; border-radius: 8px; }
+.td-icon:disabled, .td-more:disabled { opacity: 0.4; cursor: not-allowed; transform: none; background: transparent; }
+.td-more { height: 32px; padding: 0 8px 0 9px; gap: 6px; border-radius: 8px; font: 600 12px var(--font); }
+.td-more .td-chev { transform: rotate(180deg); transition: transform 0.28s var(--spring); opacity: 0.7; }
+.td-more[aria-expanded='true'] .td-chev { transform: none; }
+/* Expanded "Adjust" is a disclosure, not a mode: no glow. */
+.td-more.on, .td-more[aria-pressed='true'] { box-shadow: none; }
+
+/* Sliders */
+.td-slider { display: flex; flex-direction: column; gap: 4px; }
+.td-slider.disabled { opacity: 0.5; }
 .td-slider-head { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
-.td-slider-label { font: 600 10.5px var(--font); color: var(--text-dim); white-space: nowrap; }
-.td-slider-val { font: 700 10.5px var(--mono); color: var(--grass); }
+.td-label { font: 500 11px var(--font); color: var(--text-dim); white-space: nowrap; }
+.td-slider-val { font: 600 11px var(--mono); color: var(--text); font-variant-numeric: tabular-nums; }
+/* Compact inline form in the bar: label · track · value. */
+.td-slider.td-inline { flex-direction: row; align-items: center; gap: 8px; padding: 0 6px 0 4px; }
+.td-slider.td-inline .td-slider-head { display: contents; }
+.td-slider.td-inline .td-label { order: 0; }
+.td-slider.td-inline .td-range { order: 1; width: 112px; flex: 1 1 112px; min-width: 64px; }
+.td-slider.td-inline .td-slider-val { order: 2; min-width: 28px; text-align: right; color: var(--diamond); }
+
 .td-range {
+  --fill: 50%;
   -webkit-appearance: none; appearance: none;
-  width: 158px; height: 4px; border-radius: 2px; margin: 6px 0;
-  background: linear-gradient(90deg, var(--grass-deep), var(--diamond));
-  outline: none; cursor: pointer;
+  display: block; width: 100%; height: 18px; margin: 0; background: transparent; cursor: pointer;
 }
+.td-range::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 2px;
+  background: linear-gradient(90deg, var(--grass-deep), var(--grass)) 0 0 / var(--fill) 100% no-repeat, var(--border-strong);
+}
+.td-range::-moz-range-track { height: 4px; border-radius: 2px; background: var(--border-strong); }
+.td-range::-moz-range-progress { height: 4px; border-radius: 2px; background: linear-gradient(90deg, var(--grass-deep), var(--grass)); }
 .td-range::-webkit-slider-thumb {
-  -webkit-appearance: none; appearance: none;
+  -webkit-appearance: none; appearance: none; margin-top: -5px;
   width: 14px; height: 14px; border-radius: 50%;
-  background: var(--text); border: 2px solid var(--grass-deep);
-  box-shadow: 0 0 8px var(--glow); cursor: grab;
+  background: #f2fbf4; border: 2px solid var(--grass);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: transform 0.2s var(--spring), box-shadow 0.15s;
 }
 .td-range::-moz-range-thumb {
-  width: 12px; height: 12px; border-radius: 50%;
-  background: var(--text); border: 2px solid var(--grass-deep);
-  box-shadow: 0 0 8px var(--glow); cursor: grab;
+  width: 10px; height: 10px; border-radius: 50%;
+  background: #f2fbf4; border: 2px solid var(--grass);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
 }
-.td-range:active::-webkit-slider-thumb { cursor: grabbing; transform: scale(1.15); }
-.td-range:disabled { cursor: not-allowed; filter: grayscale(0.6); }
-.td-range:focus-visible { outline: 2px solid var(--grass); outline-offset: 4px; }
-.td-btnrow { display: flex; gap: 6px; }
-.td-btn {
-  height: 28px; padding: 0 10px; gap: 5px;
-  font: 600 11px var(--font); border: 1px solid var(--border); border-radius: 7px;
+.td-range:hover::-webkit-slider-thumb { box-shadow: 0 0 0 5px var(--active); }
+.td-range:active::-webkit-slider-thumb { transform: scale(1.15); box-shadow: 0 0 0 6px var(--active), 0 0 10px var(--glow); }
+.td-range:focus-visible { outline: none; }
+.td-range:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 3px var(--glow); }
+.td-range:focus-visible::-moz-range-thumb { box-shadow: 0 0 0 3px var(--glow); }
+.td-range:disabled { cursor: not-allowed; }
+.td-range:disabled::-webkit-slider-thumb { border-color: var(--text-faint); box-shadow: none; transform: none; }
+.td-range:disabled::-webkit-slider-runnable-track { background: var(--border-strong); }
+.td-range:disabled::-moz-range-progress { background: var(--text-faint); }
+
+/* Expanded panel (above the bar) */
+.td-body {
+  display: flex; flex-wrap: wrap; gap: 4px 16px;
+  padding: 8px 9px 10px; margin-bottom: 5px;
+  border-bottom: 1px solid var(--border);
+  max-height: min(46vh, 340px); overflow-y: auto; overscroll-behavior: contain;
+  animation: td-body-in 0.3s var(--spring) both;
 }
-.td-toggle {
-  display: flex; align-items: center; gap: 7px; cursor: pointer;
-  font: 600 10.5px var(--font); color: var(--text-dim); white-space: nowrap;
+.td-body[hidden] { display: none; }
+@keyframes td-body-in { from { opacity: 0; transform: translateY(6px); } }
+.td-group { display: flex; flex-direction: column; gap: 8px; flex: 1 1 196px; min-width: 196px; }
+.td-group[hidden] { display: none; }
+.td-title {
+  display: flex; align-items: center; gap: 6px; margin: 2px 0 1px;
+  font: 700 10px var(--font); letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-faint);
 }
-.td-toggle input { position: absolute; opacity: 0; pointer-events: none; }
+.td-title .icon { color: var(--grass); }
+
+.td-toggle, .td-selectrow {
+  display: flex; align-items: center; justify-content: space-between; gap: 10px;
+  min-height: 28px; margin: 0 -5px; padding: 0 5px; border-radius: 7px; cursor: pointer;
+  transition: background 0.15s;
+}
+.td-toggle:hover, .td-selectrow:hover { background: var(--hover); }
+.td-toggle .td-label, .td-selectrow .td-label { color: var(--text); font-weight: 500; }
+.td-toggle input { position: absolute; opacity: 0; pointer-events: none; width: 1px; height: 1px; }
 .td-switch {
-  width: 28px; height: 16px; border-radius: 9px; flex: none; position: relative;
-  background: var(--hover); border: 1px solid var(--border); transition: background 0.2s, border-color 0.2s;
+  position: relative; flex: none; width: 30px; height: 17px; border-radius: 9px;
+  background: var(--border-strong); transition: background 0.2s;
 }
 .td-switch::after {
-  content: ''; position: absolute; left: 2px; top: 2px; width: 10px; height: 10px;
-  border-radius: 50%; background: var(--text-dim); transition: left 0.2s var(--spring), background 0.2s;
+  content: ''; position: absolute; top: 2px; left: 2px; width: 13px; height: 13px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); transition: transform 0.25s var(--spring);
 }
-.td-toggle input:checked + .td-switch { background: var(--grass-deep); border-color: var(--grass); }
-.td-toggle input:checked + .td-switch::after { left: 14px; background: #eafff0; }
+.td-toggle input:checked + .td-switch { background: var(--grass-deep); box-shadow: 0 0 8px var(--glow); }
+.td-toggle input:checked + .td-switch::after { transform: translateX(13px); }
 .td-toggle input:focus-visible + .td-switch { outline: 2px solid var(--grass); outline-offset: 2px; }
-.td-selectrow { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
 .td-select {
-  height: 26px; border-radius: 7px; border: 1px solid var(--border);
-  background: var(--hover); color: var(--text); font: 600 11px var(--font);
-  padding: 0 6px; cursor: pointer;
+  height: 28px; padding: 0 8px; border-radius: 7px; border: 1px solid var(--border);
+  background: var(--surface-solid); color: var(--text); font: 600 11.5px var(--font); cursor: pointer;
+  transition: border-color 0.15s;
 }
-
+.td-select:hover { border-color: var(--border-strong); }
+.td-select:focus-visible { outline: 2px solid var(--grass); outline-offset: 1px; }
 
 /* ---------- minimap ---------- */
-.minimap { position: absolute; right: 64px; bottom: 12px; z-index: 30; padding: 6px; animation: rise-in 0.5s var(--spring) 0.24s both; }
-.minimap-head { display: flex; align-items: center; gap: 6px; padding: 2px 4px 6px; font: 700 10px var(--font); letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-faint); }
+.minimap {
+  position: absolute; right: 64px; bottom: 12px; z-index: 30; padding: 5px;
+  border-radius: 13px;
+  animation: rise-in 0.5s var(--spring) 0.24s both;
+}
+.minimap-head {
+  display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 0 0 6px;
+  font: 700 10px var(--font); letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-faint);
+}
 .minimap-head .icon { color: var(--grass); }
-.minimap-head span { flex: 1; }
-.minimap-toggle { height: 22px; min-width: 22px; width: 22px; padding: 0; }
-.minimap-canvas { display: block; border-radius: 8px; cursor: crosshair; border: 1px solid var(--border); touch-action: none; }
-.minimap.collapsed .minimap-canvas { display: none; }
-.minimap.collapsed .minimap-head { padding-bottom: 2px; }
+.minimap-title { flex: 1; }
+.minimap-toggle { height: 24px; min-width: 24px; width: 24px; padding: 0; border-radius: 7px; }
+.minimap-toggle .icon { transition: transform 0.28s var(--spring); }
+.minimap.collapsed .minimap-toggle .icon { transform: rotate(180deg); }
+.minimap-frame { position: relative; margin-top: 4px; line-height: 0; }
+.minimap-canvas {
+  display: block; border-radius: 9px; cursor: crosshair; touch-action: none;
+  box-shadow: inset 0 0 0 1px var(--border);
+  outline: 1px solid var(--border); outline-offset: -1px;
+}
+.minimap.dragging .minimap-canvas { cursor: grabbing; }
+.minimap-n {
+  position: absolute; top: 5px; left: 50%; transform: translateX(-50%);
+  font: 800 9px/1 var(--font); color: var(--redstone); letter-spacing: 0.04em;
+  text-shadow: 0 0 3px var(--label-halo), 0 0 2px var(--label-halo); pointer-events: none;
+}
+.minimap.collapsed .minimap-frame { display: none; }
+.minimap.collapsed { padding: 3px 3px 3px 5px; }
 
 /* ---------- responsive ---------- */
-@media (max-width: 1100px) {
-  /* The full-width dock would cover the minimap; hide it while the dock is open. */
-  .terrain-dock { left: 12px; right: 12px; bottom: 62px; width: auto; margin: 0; max-width: none; }
+/* Not enough free strip beside the minimap: fold it away while terrain tools are up. */
+@media (max-width: 1040px) {
+  .sidebar-open.terrain-on .minimap { display: none; }
+  .sidebar-open .terrain-dock { --dock-r: 64px; }
+}
+@media (max-width: 820px) {
   .terrain-on .minimap { display: none; }
+  .terrain-dock { --dock-r: 64px; }
 }
 @media (max-width: 720px) {
-  /* No room on a phone: it covered the top-right widgets. Search and pinch-zoom cover it. */
   .minimap { display: none; }
-  .terrain-dock { left: 8px; right: 8px; bottom: 56px; padding: 8px 10px; gap: 8px; }
+  .view-seg { height: 40px; }
+  .nav-view .view-seg .view-seg-btn { height: 32px; min-width: 40px; padding: 0 9px; }
+  .nav-view .nav-relief { width: 40px; height: 40px; padding: 0; }
+  /* Right edge clears the phone zoom bar (8 + 46 + 8). */
+  .terrain-dock, .minimap-collapsed .terrain-dock, .hide-minimap .terrain-dock {
+    --dock-r: 62px; left: 8px; bottom: calc(var(--tabbar-h, 58px) + 60px);
+  }
+  .hide-hud .terrain-dock { bottom: calc(var(--tabbar-h, 58px) + 16px); }
+  .sidebar-open .terrain-dock { visibility: hidden; }
+  .td-compass { width: 40px; height: 40px; }
   .td-compass svg { width: 38px; height: 38px; }
-  .td-range { width: 128px; }
+  .td-icon { width: 40px; height: 40px; min-width: 40px; }
+  .td-more { height: 40px; }
+  .td-more-label { display: none; }
+  .td-slider.td-inline { padding: 0 2px; }
+  .td-slider.td-inline .td-range { width: 64px; flex-basis: 64px; min-width: 48px; }
+  /* The compass resets north and the tilt slider resets pitch: drop the Reset button. */
+  .td-reset, .td-sep { display: none; }
+  .td-range { height: 26px; }
+  .td-toggle, .td-selectrow { min-height: 40px; }
+  .td-body { max-height: 22vh; }
 }

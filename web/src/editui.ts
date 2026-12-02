@@ -38,21 +38,49 @@ export class EditorUI {
     this.mode3d = mode3d;
   }
 
-  /** Floating "Enter editor" affordance shown when signed out (mock/demo). */
+  /** "Edit" affordance in the navbar's right end (before Settings); shown when signed out. */
   mountEnterButton(onClick: () => void): void {
-    const b = el('button', 'btn editor-enter glass');
+    const b = el('button', 'btn editor-enter');
     b.innerHTML = iconSvg('edit', 16);
-    b.appendChild(el('span')).textContent = 'Enter editor';
+    const label = el('span', 'ee-label');
+    label.textContent = 'Edit';
+    b.appendChild(label);
     b.setAttribute('aria-label', 'Enter the map editor');
+    b.title = 'Enter the map editor';
     b.addEventListener('click', onClick);
-    this.app.appendChild(b);
+    // main.ts marks demo mode by writing "Enter editor (demo)" into the first span. Keep the
+    // navbar label compact: turn that into a small "demo" tag and restore the short label.
+    const watch = new MutationObserver(() => {
+      const text = label.textContent ?? '';
+      if (text === 'Edit') return;
+      if (/demo/i.test(text)) {
+        b.dataset.demo = '';
+        b.setAttribute('aria-label', 'Enter the map editor (demo)');
+        b.title = 'Enter the map editor (demo: any token works)';
+      }
+      label.textContent = 'Edit';
+    });
+    watch.observe(label, { childList: true, characterData: true, subtree: true });
+    const settings = this.app.querySelector('.navbar .nav-settings');
+    if (settings?.parentElement) settings.parentElement.insertBefore(b, settings);
+    else (this.app.querySelector('.navbar') ?? this.app).appendChild(b);
     this.enterBtn = b;
   }
 
   sync(): void {
     const active = this.editor.active;
     this.app.classList.toggle('editing', active);
-    if (this.enterBtn) this.enterBtn.hidden = active || this.mode3d();
+    if (this.enterBtn) {
+      // `hidden` belongs to main.ts (no editor backend); editing hides via a class, and 3D
+      // only disables the button so the navbar doesn't reflow on a 2D/3D toggle.
+      const in3d = this.mode3d();
+      const b = this.enterBtn as HTMLButtonElement;
+      b.classList.toggle('is-off', active);
+      if (b.disabled !== in3d) {
+        b.disabled = in3d;
+        b.title = in3d ? 'Switch to 2D to edit the map' : b.dataset.demo !== undefined ? 'Enter the map editor (demo: any token works)' : 'Enter the map editor';
+      }
+    }
     if (active && !this.toolbar) this.buildToolbar();
     if (!active && this.toolbar) { this.toolbar.remove(); this.toolbar = null; }
     if (!active && this.sheet) { this.sheet.remove(); this.sheet = null; this.sheetId = null; }
@@ -137,6 +165,8 @@ export class EditorUI {
     const leave = el('button', 'btn et-leave');
     leave.innerHTML = iconSvg('logout', 15);
     leave.appendChild(el('span')).textContent = 'Leave';
+    leave.title = 'Leave the editor';
+    leave.setAttribute('aria-label', 'Leave the editor');
     leave.addEventListener('click', () => void this.editor.logout());
     bar.appendChild(leave);
 
@@ -212,7 +242,12 @@ export class EditorUI {
     const rebuild = () => {
       list.textContent = '';
       const editable = this.layers().filter(l => l.owner === 'editor' && l.world === this.world());
-      if (!editable.length) list.appendChild(el('div', 'tree-empty')).textContent = 'No editor layers yet.';
+      if (!editable.length) {
+        const empty = el('div', 'lm-empty');
+        empty.innerHTML = iconSvg('layers', 20);
+        empty.appendChild(el('span')).textContent = 'No editor layers yet. Name one below to start drawing.';
+        list.appendChild(empty);
+      }
       const byId = new Map(editable.map(l => [l.id, l]));
       const depth = (l: Layer): number => { let d = 0, p = l.parent; while (p && byId.has(p)) { d++; p = byId.get(p)!.parent; } return d; };
       const sorted = [...editable].sort((a, b) => (b.priority ?? 0) - (a.priority ?? 0));
@@ -222,9 +257,9 @@ export class EditorUI {
         const name = el('input', 'lm-name', { value: l.label, 'aria-label': `Rename ${l.label}` });
         name.addEventListener('change', () => { if (name.value.trim()) this.editor.renameLayer(l.id, name.value.trim()); });
         row.appendChild(name);
-        const up = el('button', 'btn lm-btn'); up.innerHTML = iconSvg('chevron', 13, 'flip'); up.title = 'Raise priority';
+        const up = el('button', 'btn lm-btn'); up.innerHTML = iconSvg('chevron', 13, 'flip'); up.title = 'Raise priority'; up.setAttribute('aria-label', `Raise ${l.label}`);
         up.addEventListener('click', () => this.editor.setLayerPriority(l.id, (l.priority ?? 0) + 1));
-        const down = el('button', 'btn lm-btn'); down.innerHTML = iconSvg('chevron', 13); down.title = 'Lower priority';
+        const down = el('button', 'btn lm-btn'); down.innerHTML = iconSvg('chevron', 13); down.title = 'Lower priority'; down.setAttribute('aria-label', `Lower ${l.label}`);
         down.addEventListener('click', () => this.editor.setLayerPriority(l.id, (l.priority ?? 0) - 1));
         row.appendChild(up); row.appendChild(down);
         const parent = el('select', 'lm-parent');
@@ -238,7 +273,7 @@ export class EditorUI {
         }
         parent.addEventListener('change', () => this.editor.reparentLayer(l.id, parent.value || null));
         row.appendChild(parent);
-        const del = el('button', 'btn lm-btn danger'); del.innerHTML = iconSvg('trash', 14); del.title = 'Delete layer';
+        const del = el('button', 'btn lm-btn danger'); del.innerHTML = iconSvg('trash', 14); del.title = 'Delete layer'; del.setAttribute('aria-label', `Delete ${l.label}`);
         del.addEventListener('click', () => this.confirmDeleteLayer(l));
         row.appendChild(del);
         list.appendChild(row);
@@ -300,7 +335,7 @@ export class EditorUI {
   // ---------- property sheet ----------
   private buildSheet(m: Marker): void {
     if (this.sheet) this.sheet.remove();
-    const sheet = el('aside', 'editor-sheet glass');
+    const sheet = el('aside', 'editor-sheet glass glass-dense');
     sheet.setAttribute('aria-label', 'Marker properties');
     this.sheetId = m.id;
 
@@ -477,17 +512,29 @@ export class EditorUI {
       fillO.addEventListener('change', () => this.patchStyle({ fill_opacity: Number(fillO.value) }));
       fillRow.appendChild(fillO);
       const swatches = el('div', 'swatches');
+      swatches.setAttribute('role', 'group');
+      swatches.setAttribute('aria-label', 'Colour presets');
+      const currentFill = this.hex6(s.fill ?? '#34d562').toLowerCase();
+      const markSwatch = (hex: string) => swatches.querySelectorAll('.swatch').forEach(w => {
+        const on = (w as HTMLElement).dataset.color === hex;
+        w.classList.toggle('on', on);
+        w.setAttribute('aria-pressed', String(on));
+      });
       for (const c of SWATCHES) {
         const b = el('button', 'swatch');
+        b.dataset.color = c.toLowerCase();
         b.style.background = c;
         b.title = c;
         b.setAttribute('aria-label', `Use colour ${c}`);
         b.addEventListener('click', () => {
           this.patchStyle({ stroke: c, fill: c });
           strokeColor.value = c; fillColor.value = c;
+          markSwatch(c.toLowerCase());
         });
         swatches.appendChild(b);
       }
+      markSwatch(currentFill);
+      fillColor.addEventListener('input', () => markSwatch(fillColor.value.toLowerCase()));
       fillRow.appendChild(swatches);
       wrap.appendChild(fillRow);
     }
@@ -527,21 +574,24 @@ export class EditorUI {
         if (span.newline) {
           row.appendChild(el('span', 'rt-nl')).textContent = '↵ newline';
         } else {
-          const text = el('input', 'rt-text', { value: span.text, placeholder: 'Text' });
+          const text = el('input', 'rt-text', { value: span.text, placeholder: 'Text', 'aria-label': `Span ${idx + 1} text` });
           text.addEventListener('input', () => { span.text = text.value; renderPreview(); });
           text.addEventListener('change', commit);
           row.appendChild(text);
           const bold = el('button', 'btn rt-toggle' + (span.bold ? ' on' : ''));
           bold.innerHTML = iconSvg('bold', 13); bold.title = 'Bold';
-          bold.addEventListener('click', () => { span.bold = !span.bold; bold.classList.toggle('on', !!span.bold); commit(); });
+          bold.setAttribute('aria-label', 'Bold'); bold.setAttribute('aria-pressed', String(!!span.bold));
+          bold.addEventListener('click', () => { span.bold = !span.bold; bold.classList.toggle('on', !!span.bold); bold.setAttribute('aria-pressed', String(!!span.bold)); commit(); });
           const italic = el('button', 'btn rt-toggle' + (span.italic ? ' on' : ''));
           italic.innerHTML = iconSvg('italic', 13); italic.title = 'Italic';
-          italic.addEventListener('click', () => { span.italic = !span.italic; italic.classList.toggle('on', !!span.italic); commit(); });
+          italic.setAttribute('aria-label', 'Italic'); italic.setAttribute('aria-pressed', String(!!span.italic));
+          italic.addEventListener('click', () => { span.italic = !span.italic; italic.classList.toggle('on', !!span.italic); italic.setAttribute('aria-pressed', String(!!span.italic)); commit(); });
           const color = el('input', 'color-input rt-color', { type: 'color', value: this.hex6(span.color ?? '#eafff0') });
-          color.title = 'Text colour';
+          color.title = 'Text colour'; color.setAttribute('aria-label', 'Text colour');
           color.addEventListener('change', () => { span.color = color.value; commit(); });
           const link = el('button', 'btn rt-toggle' + (span.link ? ' on' : ''));
           link.innerHTML = iconSvg('link', 13); link.title = 'Link (http/https)';
+          link.setAttribute('aria-label', 'Link'); link.setAttribute('aria-pressed', String(!!span.link));
           link.addEventListener('click', () => {
             const url = window.prompt('Link URL (http or https):', span.link ?? 'https://');
             if (url === null) return;
@@ -549,12 +599,13 @@ export class EditorUI {
             if (url && !safe) { toast('Only http(s) links are allowed', 'x'); return; }
             span.link = safe;
             link.classList.toggle('on', !!safe);
+            link.setAttribute('aria-pressed', String(!!safe));
             commit();
           });
           row.appendChild(bold); row.appendChild(italic); row.appendChild(color); row.appendChild(link);
         }
         const rm = el('button', 'btn rt-rm');
-        rm.innerHTML = iconSvg('x', 12); rm.title = 'Remove span';
+        rm.innerHTML = iconSvg('x', 12); rm.title = 'Remove span'; rm.setAttribute('aria-label', 'Remove span');
         rm.addEventListener('click', () => { spans.splice(idx, 1); rebuild(); commit(); });
         row.appendChild(rm);
         list.appendChild(row);
@@ -586,7 +637,7 @@ export class EditorUI {
   ): void {
     this.closeModal();
     const scrim = el('div', 'modal-scrim');
-    const card = el('div', 'modal glass');
+    const card = el('div', 'modal glass glass-dense');
     card.setAttribute('role', 'dialog');
     card.setAttribute('aria-modal', 'true');
     card.setAttribute('aria-label', title);
@@ -597,6 +648,7 @@ export class EditorUI {
     head.appendChild(t);
     const close = el('button', 'btn panel-close');
     close.innerHTML = iconSvg('x', 15);
+    close.setAttribute('aria-label', 'Close dialog');
     close.addEventListener('click', () => this.closeModal());
     head.appendChild(close);
     card.appendChild(head);

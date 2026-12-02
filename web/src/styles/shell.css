@@ -96,7 +96,7 @@
 }
 .brand-name { font: 800 15px/1 var(--font); letter-spacing: 0.04em; }
 .brand-name em { font-style: normal; color: var(--grass); }
-.brand-tag { font: 500 10px/1 var(--font); color: var(--text-faint); letter-spacing: 0.08em; margin-top: 3px; }
+.brand-tag { white-space: nowrap; font: 500 10px/1 var(--font); color: var(--text-faint); letter-spacing: 0.08em; margin-top: 3px; }
 .nav-spacer { flex: 1; }
 .nav-sep { width: 1px; height: 24px; background: var(--border); margin: 0 2px; flex: none; }
 
@@ -198,7 +198,7 @@
 .nav-view { display: flex; align-items: center; gap: 4px; }
 
 /* ---------- sidebar: icon rail + docked panel ---------- */
-#app { --left-inset: 78px; }
+#app { --left-inset: var(--sidebar-inset, 78px); }
 .rail {
   position: absolute; z-index: 41; left: 12px; top: calc(var(--navbar-h) + 22px);
   display: flex; flex-direction: column; gap: 4px; padding: 6px; width: 56px;
@@ -300,7 +300,6 @@
 }
 
 
-.nav-3d.on { color: var(--diamond); background: rgba(62, 230, 216, 0.13); border-color: var(--border-strong); box-shadow: 0 0 14px rgba(62, 230, 216, 0.25); }
 .nav-relief.on { color: var(--amber); background: rgba(245, 166, 35, 0.13); border-color: var(--border-strong); box-shadow: 0 0 14px rgba(245, 166, 35, 0.22); }
 .pop-tools { display: none; }
 .pop-action {
@@ -324,7 +323,13 @@
 /* ---------- shell: phone ---------- */
 @media (max-width: 720px) {
   #app { --left-inset: 8px; --tabbar-h: 58px; }
-  .navbar .nav-sep, .navbar .nav-measure, .navbar .nav-copy, .navbar .nav-label { display: none; }
+  .navbar .nav-sep, .navbar .nav-measure, .navbar .nav-copy, .navbar .nav-label,
+  .navbar .nav-relief, .navbar .nav-spacer { display: none; }
+  /* Everything must fit one 359px row: no spacers (each costs a gap), tight gaps. */
+  .navbar { gap: 4px; padding: 0 6px; }
+  .navbar .nav-search { margin-left: auto; }
+  .world-btn { max-width: 88px; padding: 0 8px; gap: 6px; }
+  .world-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .nav-search { flex: 0 0 36px; width: 36px; padding: 0; justify-content: center; border-color: transparent; background: transparent; }
   .nav-search-text { display: none; }
   .pop-tools { display: block; }
@@ -349,7 +354,7 @@
 
 /* ---------- shell: legacy breakpoints ---------- */
 @media (max-width: 720px) {
-  .navbar { left: 8px; right: 8px; top: 8px; padding: 0 7px; gap: 5px; }
+  .navbar { left: 8px; right: 8px; top: 8px; }
   .brand-tag, .brand-name { display: none; }
   .conn { display: none; }
   .nav-label { display: none; }

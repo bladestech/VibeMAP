@@ -1,7 +1,10 @@
-/* ---------- widgets ---------- */
+/* ---------- widgets ----------
+   Plugin windows: one family of carbon glass cards. Header = icon, overline title, (chip
+   summary), chevron, close. Collapsed = a one-line chip showing the title + key value. */
 .widget-corner {
-  position: absolute; z-index: 25; display: flex; flex-direction: column; gap: 10px;
+  position: absolute; z-index: 25; display: flex; flex-direction: column; gap: 8px;
   pointer-events: none;
+  max-height: calc(100% - var(--navbar-h) - 96px);
 }
 .widget-corner.top_left { top: calc(var(--navbar-h) + 22px); left: 12px; align-items: flex-start; }
 .widget-corner.top_right { top: calc(var(--navbar-h) + 22px); right: 12px; align-items: flex-end; }
@@ -9,105 +12,175 @@
 .widget-corner.bottom_right { bottom: 64px; right: 66px; align-items: flex-end; flex-direction: column-reverse; }
 
 .widget {
+  --widget-w: 236px;
   pointer-events: auto;
-  width: 228px;
+  width: var(--widget-w);
+  max-width: calc(100vw - 24px);
   transform-origin: top center;
   animation: widget-in 0.5s var(--spring) both;
   overflow: hidden;
+  flex: none;
 }
-.widget.closing { animation: widget-out 0.22s ease-in both; }
+.widget-corner.bottom_left .widget, .widget-corner.bottom_right .widget { transform-origin: bottom center; }
+.widget.closing { animation: widget-out 0.2s ease-in both; pointer-events: none; }
 @keyframes widget-in {
   0% { opacity: 0; transform: scale(0.86) translateY(-10px); }
   62% { opacity: 1; transform: scale(1.025) translateY(2px); }
   100% { transform: none; }
 }
-@keyframes widget-out { to { opacity: 0; transform: scale(0.88); } }
-.widget.world-anchored { position: absolute; left: 0; top: 0; will-change: translate; }
+@keyframes widget-out { to { opacity: 0; transform: scale(0.9); } }
+
+/* ---- header ---- */
 .widget-head {
-  display: flex; align-items: center; gap: 6px;
-  padding: 9px 10px 7px 13px;
-  cursor: default;
+  display: flex; align-items: center; gap: 2px;
+  height: 36px; padding: 0 4px 0 4px;
 }
+.widget-toggle {
+  flex: 1; min-width: 0; height: 28px;
+  display: flex; align-items: center; gap: 8px;
+  padding: 0 6px 0 8px; margin: 0;
+  border: 0; border-radius: 8px; background: transparent; color: inherit;
+  font: inherit; text-align: left; cursor: pointer;
+  transition: background 0.15s ease;
+}
+.widget-toggle:hover { background: var(--hover); }
+.widget-toggle:active .widget-icon { transform: scale(0.88); }
+.widget-icon {
+  display: grid; place-items: center; flex: none;
+  width: 22px; height: 22px; border-radius: 7px;
+  color: var(--grass); background: var(--active);
+  box-shadow: inset 0 0 0 1px var(--border);
+  transition: transform 0.22s var(--spring);
+}
+.widget-icon .icon { width: 13px; height: 13px; }
 .widget-title {
-  font: 700 10.5px var(--font); letter-spacing: 0.12em; text-transform: uppercase;
-  color: var(--text-dim); flex: 1;
+  flex: 1; min-width: 0;
+  font: 700 10px/1 var(--font); letter-spacing: 0.1em; text-transform: uppercase;
+  color: var(--text-dim);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-.widget-head .btn { height: 24px; min-width: 24px; width: 24px; padding: 0; border-radius: 6px; }
-.widget-head .btn .icon { width: 13px; height: 13px; }
+.widget-summary {
+  display: none; flex: none; max-width: 120px;
+  align-items: baseline; gap: 5px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.widget-summary:empty { display: none !important; }
+.widget-summary, .widget-summary .v { font: 700 12px/1 var(--mono); color: var(--text); }
+.widget-summary .k { font: 500 11px/1 var(--font); color: var(--text-faint); }
+
+.widget-btn.btn { height: 28px; min-width: 28px; width: 28px; padding: 0; border-radius: 8px; flex: none; color: var(--text-faint); }
+.widget-btn.btn:hover { color: var(--text); }
+.widget-btn.btn .icon { width: 15px; height: 15px; }
+.widget-close.btn:hover { color: var(--redstone); background: rgba(255, 92, 92, 0.1); }
 .widget-collapse .icon { transition: transform 0.3s var(--spring); }
 .widget.collapsed .widget-collapse .icon { transform: rotate(-90deg); }
-.widget-body {
-  padding: 4px 13px 12px; display: flex; flex-direction: column; gap: 8px;
-  overflow: hidden;
-}
-.widget.collapsed .widget-body { display: none; }
-.widget.collapsed { width: auto; min-width: 150px; }
 
-.w-kv { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
-.w-kv .k { font: 500 11.5px var(--font); color: var(--text-dim); }
-.w-kv .v { font: 700 12px var(--mono); color: var(--text); }
-.w-text { font: 400 12px/1.5 var(--font); color: var(--text); }
+/* ---- body ---- */
+.widget-body {
+  position: relative;
+  padding: 10px 14px 14px; display: flex; flex-direction: column; gap: 8px;
+  overflow: hidden;
+  animation: widget-body-in 0.3s var(--ease-out) both;
+}
+/* Hairline between header and content, inset so it reads as part of the card. */
+.widget-body::before {
+  content: ''; position: absolute; left: 12px; right: 12px; top: 0; height: 1px;
+  background: linear-gradient(90deg, transparent, var(--border) 18%, var(--border) 82%, transparent);
+}
+@keyframes widget-body-in { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+
+/* ---- collapsed: a one-line chip ---- */
+.widget.collapsed .widget-body { display: none; }
+.widget.collapsed { width: auto; min-width: 0; max-width: min(var(--widget-w), calc(100vw - 24px)); border-radius: 12px; }
+.widget.collapsed .widget-head { gap: 0; }
+.widget.collapsed .widget-title { flex: 0 0 auto; max-width: 140px; }
+.widget.collapsed .widget-summary { display: inline-flex; flex: 0 1 auto; min-width: 0; margin-left: 2px; }
+.widget.collapsed .widget-summary .v { overflow: hidden; text-overflow: ellipsis; }
+
+/* ---- components ---- */
+.w-kv {
+  display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+  min-height: 20px;
+}
+.w-kv + .w-kv { border-top: 1px dashed var(--border); padding-top: 6px; margin-top: -2px; }
+.w-kv .k { font: 500 12px var(--font); color: var(--text-dim); min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.w-kv .v { font: 700 12.5px var(--mono); color: var(--text); text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.w-text { font: 400 12.5px/1.5 var(--font); color: var(--text); overflow-wrap: anywhere; }
 .w-list { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 5px; }
-.w-list li { font: 400 11.5px/1.45 var(--font); padding-left: 13px; position: relative; color: var(--text-dim); }
+.w-list li { font: 400 12px/1.45 var(--font); padding-left: 14px; position: relative; color: var(--text-dim); overflow-wrap: anywhere; }
 .w-list li::before {
-  content: ''; position: absolute; left: 0; top: 6px;
-  width: 5px; height: 5px; border-radius: 2px; background: var(--grass-deep);
+  content: ''; position: absolute; left: 1px; top: 6px;
+  width: 5px; height: 5px; border-radius: 1.5px; background: var(--grass-deep);
+  box-shadow: 0 0 0 2px var(--active);
 }
 .w-divider { height: 1px; background: var(--border); margin: 2px 0; }
-.w-progress { display: flex; flex-direction: column; gap: 4px; }
-.w-progress-top { display: flex; justify-content: space-between; font: 500 10.5px var(--font); color: var(--text-dim); }
+.w-empty { font: 500 12px var(--font); color: var(--text-faint); }
+
+.w-progress { display: flex; flex-direction: column; gap: 6px; }
+.w-progress-top { display: flex; justify-content: space-between; align-items: baseline; gap: 10px; }
+.w-progress-label { font: 500 12px var(--font); color: var(--text-dim); }
+.w-progress-pct { font: 700 11px var(--mono); color: var(--text); font-variant-numeric: tabular-nums; }
 .w-progress-track {
-  height: 6px; border-radius: 4px; background: var(--hover);
-  border: 1px solid var(--border); overflow: hidden;
+  height: 6px; border-radius: 3px; background: var(--hover);
+  box-shadow: inset 0 0 0 1px var(--border);
+  overflow: hidden;
 }
 .w-progress-fill {
-  height: 100%; border-radius: 4px;
-  background: linear-gradient(90deg, var(--grass-deep), var(--grass));
+  --fill: var(--grass);
+  height: 100%; border-radius: 3px;
+  background: linear-gradient(90deg, color-mix(in srgb, var(--fill) 62%, #000), var(--fill));
+  box-shadow: 0 0 8px color-mix(in srgb, var(--fill) 45%, transparent);
   transition: width 0.6s var(--ease-out);
-  position: relative;
 }
-.w-progress-fill::after {
-  content: ''; position: absolute; inset: 0;
-  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.35), transparent);
-  transform: translateX(-100%);
-  animation: shimmer 2.6s ease-in-out infinite;
+@supports not (background: color-mix(in srgb, red, blue)) {
+  .w-progress-fill { background: var(--fill); box-shadow: none; }
 }
-@keyframes shimmer { 60%, 100% { transform: translateX(100%); } }
 .w-icon-row { display: flex; align-items: center; gap: 8px; color: var(--grass); }
 
 .rt-link { color: var(--water); text-decoration: none; border-bottom: 1px dotted currentColor; }
 .rt-link:hover { border-bottom-style: solid; }
 
-/* clock widget */
-.w-clock { display: flex; align-items: center; gap: 12px; }
-.clock-dial { width: 74px; height: 74px; flex: none; filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.35)); }
-.clock-info { display: flex; flex-direction: column; gap: 2px; }
-.clock-time { font: 800 20px/1 var(--mono); letter-spacing: 0.02em; }
-.clock-phase { font: 600 10.5px var(--font); letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-dim); display: flex; align-items: center; gap: 5px; }
-.clock-phase .dot { width: 6px; height: 6px; border-radius: 50%; }
-.clock-day { font: 500 10px var(--font); color: var(--text-faint); }
+/* ---- clock card ---- */
+.w-clock { display: flex; align-items: center; gap: 14px; }
+.clock-dial { width: 72px; height: 72px; flex: none; filter: drop-shadow(0 3px 8px rgba(0, 0, 0, 0.35)); }
+.clock-info { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; }
+.clock-time { font: 800 22px/1 var(--mono); letter-spacing: 0.01em; color: var(--text); font-variant-numeric: tabular-nums; }
+.clock-phase {
+  display: inline-flex; align-items: center; gap: 6px;
+  height: 20px; padding: 0 8px 0 7px; border-radius: 10px;
+  background: var(--hover); box-shadow: inset 0 0 0 1px var(--border);
+  font: 700 10px/1 var(--font); letter-spacing: 0.1em; text-transform: uppercase; color: var(--text-dim);
+}
+.clock-phase .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.clock-day { font: 500 10px var(--mono); color: var(--text-faint); white-space: nowrap; }
 
-/* weather widget */
-.w-weather { display: flex; align-items: center; gap: 12px; }
+/* ---- weather card ---- */
+.w-weather { display: flex; align-items: center; gap: 14px; }
 .weather-scene {
-  width: 74px; height: 62px; flex: none; border-radius: 10px; position: relative; overflow: hidden;
-  border: 1px solid var(--border);
+  width: 72px; height: 72px; flex: none; border-radius: 12px; position: relative; overflow: hidden;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08), 0 3px 8px rgba(0, 0, 0, 0.3);
   transition: background 1.2s ease;
 }
 .weather-scene.clear { background: linear-gradient(180deg, #2c6cb8 0%, #79b4e8 70%, #a8d4f0 100%); }
 .weather-scene.rain { background: linear-gradient(180deg, #37424f 0%, #56687a 70%, #6d8093 100%); }
 .weather-scene.thunder { background: linear-gradient(180deg, #1c2230 0%, #333d52 70%, #46536b 100%); }
-.weather-info { display: flex; flex-direction: column; gap: 2px; }
-.weather-state { font: 700 14px var(--font); }
-.weather-desc { font: 500 10.5px/1.4 var(--font); color: var(--text-dim); max-width: 110px; }
+/* Ground silhouette, matching the clock dial's hills. */
+.wx-ground {
+  position: absolute; left: -6px; right: -6px; bottom: -10px; height: 22px; z-index: 1;
+  border-radius: 50% 50% 0 0 / 70% 70% 0 0;
+  background: linear-gradient(180deg, #123a1d, #082810);
+}
+.weather-info { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.weather-state { font: 700 15px/1.1 var(--font); color: var(--text); }
+.weather-desc { font: 500 11px/1.4 var(--font); color: var(--text-dim); }
 .wx-sun {
-  position: absolute; left: 24px; top: 16px; width: 26px; height: 26px; border-radius: 50%;
+  position: absolute; left: 23px; top: 17px; width: 26px; height: 26px; border-radius: 50%;
   background: radial-gradient(circle, #ffe9a0 0%, #ffc93c 60%, #ff9d2e 100%);
   box-shadow: 0 0 18px 4px rgba(255, 200, 60, 0.65);
   animation: sun-breathe 3.4s ease-in-out infinite;
 }
-@keyframes sun-breathe { 50% { transform: scale(1.08); box-shadow: 0 0 26px 7px rgba(255, 200, 60, 0.8); } }
-.wx-rays { position: absolute; left: 12px; top: 4px; width: 50px; height: 50px; animation: spin 24s linear infinite; }
+@keyframes sun-breathe { 50% { transform: scale(1.08); } }
+.wx-rays { position: absolute; left: 11px; top: 5px; width: 50px; height: 50px; animation: spin 24s linear infinite; }
 .wx-rays line { stroke: rgba(255, 220, 120, 0.75); stroke-width: 2; stroke-linecap: round; }
 @keyframes spin { to { transform: rotate(360deg); } }
 .wx-cloud {
@@ -125,9 +198,9 @@
   border-radius: 50%; background: inherit;
 }
 .wx-cloud.c1 { left: 8px; top: 16px; }
-.wx-cloud.c2 { left: 30px; top: 26px; transform: scale(0.72); opacity: 0.85; animation-delay: -2.4s; }
+.wx-cloud.c2 { left: 26px; top: 26px; scale: 0.72; opacity: 0.85; animation-delay: -2.4s; }
 .weather-scene.thunder .wx-cloud { background: linear-gradient(180deg, #7d8aa0, #525f75); }
-@keyframes cloud-drift { from { margin-left: 0; } to { margin-left: 7px; } }
+@keyframes cloud-drift { from { transform: translateX(0); } to { transform: translateX(7px); } }
 .wx-drop {
   position: absolute; width: 1.5px; height: 8px; border-radius: 1px;
   background: linear-gradient(180deg, transparent, #bcd8f5);
@@ -136,10 +209,10 @@
 @keyframes rain-fall {
   0% { transform: translateY(-10px); opacity: 0; }
   12% { opacity: 0.9; }
-  100% { transform: translateY(64px); opacity: 0.15; }
+  100% { transform: translateY(46px); opacity: 0.15; }
 }
 .wx-bolt {
-  position: absolute; left: 30px; top: 22px; color: #ffe066; opacity: 0;
+  position: absolute; left: 28px; top: 22px; color: #ffe066; opacity: 0;
   filter: drop-shadow(0 0 6px rgba(255, 224, 102, 0.9));
 }
 .weather-scene.thunder .wx-bolt { animation: bolt-flash 4.2s ease-out infinite; }
@@ -148,13 +221,36 @@
   85%, 87% { opacity: 1; }
   86%, 88.5% { opacity: 0.2; }
 }
-.wx-flash { position: absolute; inset: 0; background: rgba(255, 255, 240, 0); }
+.wx-flash { position: absolute; inset: 0; z-index: 2; background: rgb(255, 255, 240); opacity: 0; }
 .weather-scene.thunder .wx-flash { animation: sky-flash 4.2s ease-out infinite; }
 @keyframes sky-flash {
-  0%, 83%, 92%, 100% { background: rgba(255, 255, 240, 0); }
-  85% { background: rgba(255, 255, 240, 0.5); }
-  88% { background: rgba(255, 255, 240, 0.12); }
+  0%, 83%, 92%, 100% { opacity: 0; }
+  85% { opacity: 0.5; }
+  88% { opacity: 0.12; }
 }
+
+/* ---- world-anchored callouts ----
+   They move every frame: a lighter shadow than corner cards, and a grass edge on the side
+   facing the anchor (callouts sit below-right of their point). */
+.widget.world-anchored {
+  position: absolute; left: 0; top: 0; will-change: translate;
+  --widget-w: 220px;
+  box-shadow: var(--shadow-sm), inset 0 1px 0 var(--glass-hi), inset 0 0 0 1px var(--glass-edge);
+  border-top-left-radius: 4px;
+  transition: opacity 0.2s ease;
+}
+.widget.world-anchored::before {
+  content: ''; position: absolute; left: 0; top: 0; width: 14px; height: 14px; pointer-events: none;
+  border-top: 2px solid var(--grass); border-left: 2px solid var(--grass);
+  border-top-left-radius: 4px;
+}
+.widget.world-anchored.occluded { opacity: 0.35; }
+.widget.world-anchored.collapsed { border-top-left-radius: 4px; }
+
+/* ---- light theme ---- */
+:root[data-theme='light'] .widget-close.btn:hover { background: rgba(220, 38, 38, 0.08); }
+:root[data-theme='light'] .clock-dial { filter: drop-shadow(0 2px 6px rgba(30, 50, 38, 0.25)); }
+:root[data-theme='light'] .weather-scene { box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.06), 0 2px 6px rgba(30, 50, 38, 0.2); }
 
 /* ---------- responsive ---------- */
 @media (max-width: 1280px) {
@@ -162,11 +258,34 @@
   .editing .widget-corner.top_right { top: calc(var(--navbar-h) + 82px); }
 }
 @media (max-width: 720px) {
+  .widget-corner { gap: 6px; max-height: 34vh; }
   .widget-corner.top_right { right: 8px; top: calc(var(--navbar-h) + 16px); }
   .widget-corner.top_left { left: 8px; top: calc(var(--navbar-h) + 16px); }
-  .widget-corner.bottom_left { left: 8px; bottom: 58px; }
-  .widget-corner.bottom_right { right: 60px; bottom: 58px; }
-  .widget { width: 200px; }
+  /* Above the HUD row, which sits above the bottom tab bar. */
+  .widget-corner.bottom_left { left: 8px; bottom: calc(var(--tabbar-h, 58px) + 64px); }
+  .widget-corner.bottom_right { right: 8px; bottom: calc(var(--tabbar-h, 58px) + 64px); }
+  .widget { --widget-w: 216px; max-width: calc(100vw - 16px); }
+  .widget.world-anchored { --widget-w: 200px; }
+  /* Touch targets: 40px rows and buttons. */
+  .widget-head { height: 40px; padding: 0 2px; }
+  .widget-toggle { height: 36px; }
+  .widget-btn.btn { height: 36px; width: 36px; min-width: 36px; }
+  .widget.collapsed { max-width: calc(66vw - 12px); }
+  .widget.collapsed .widget-toggle { gap: 6px; }
+  .widget.collapsed .widget-close { display: none; }
+  .widget.collapsed .widget-title { max-width: 96px; }
+  .widget.collapsed .widget-summary { max-width: 96px; }
+  .widget.collapsed .widget-summary .k { display: none; }
+  .widget-body { padding: 8px 12px 12px; }
+  .clock-dial { width: 64px; height: 64px; }
+  .clock-time { font-size: 19px; }
   .editing .widget-corner.top_left,
   .editing .widget-corner.top_right { top: calc(var(--navbar-h) + 74px); }
+}
+
+/* ---------- integration: keep corner widgets clear of the 3D dock and minimap ---------- */
+.terrain-on .widget-corner.bottom_left { bottom: calc(var(--terrain-dock-h, 0px) + 8px); }
+@media (min-width: 721px) {
+  .widget-corner.bottom_right { right: 12px; bottom: 236px; }
+  .hide-minimap .widget-corner.bottom_right { right: 64px; bottom: 64px; }
 }
