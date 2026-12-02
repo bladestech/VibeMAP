@@ -12,6 +12,9 @@
 .idea
 .vscode
 /bench/server
+/bench/jars
+/bench/results/*.log
+/bench/results/*.raw
 /plugin/natives
 /web/shots
 /.claude

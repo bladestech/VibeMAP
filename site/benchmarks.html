@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Benchmarks · VibeMAP</title>
+<meta name="description" content="Full-render benchmark of VibeMAP, squaremap, BlueMap and dynmap on the same world and machine, with every renderer's version and settings." />
+<link rel="icon" href="assets/favicon-32.png" sizes="32x32" />
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
+<link rel="stylesheet" href="assets/site.css" />
+<script>try { const t = localStorage.getItem('vibemap.site.theme'); if (t) document.documentElement.dataset.theme = t; } catch {}</script>
+</head>
+<body>
+<header class="site-head">
+  <div class="wrap">
+    <a class="brand" href="index.html"><img src="assets/logo-256.png" alt="" width="32" height="32" /><span>Vibe<b>MAP</b></span></a>
+    <nav class="nav" aria-label="Site">
+      <a href="index.html">Overview</a>
+      <a href="benchmarks.html" aria-current="page">Benchmarks</a>
+      <a href="compare.html">Compare</a>
+      <a href="https://github.com/bladestech/VibeMAP/blob/main/docs/API.md">Plugin API</a>
+      <a href="https://github.com/bladestech/VibeMAP">GitHub</a>
+    </nav>
+    <button class="theme-btn" type="button" aria-label="Switch colour theme" title="Switch colour theme"></button>
+  </div>
+</header>
+
+<main>
+  <section class="hero solo" style="padding-bottom:40px">
+    <div class="wrap">
+      <div>
+        <div class="eyebrow">Benchmarks</div>
+        <h1>How fast is a full render?</h1>
+        <p class="lead">VibeMAP, squaremap, BlueMap and dynmap each render the same 148,225-chunk world on
+          the same server and machine, with their default settings. Every number below names the
+          renderer version it was recorded with.</p>
+        <div id="status"></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="speed" hidden>
+    <div class="wrap">
+      <div class="eyebrow">Throughput</div>
+      <h2>Chunks rendered per second</h2>
+      <p class="dim prose">The whole world divided by the median full-render time. The dials use a
+        logarithmic scale (each step is ten times the last), because the results span several orders of
+        magnitude; the bars below show the same runs on a linear scale.</p>
+      <div class="gauges" id="gauges" style="margin-top:26px"></div>
+    </div>
+  </section>
+
+  <section id="time" hidden>
+    <div class="wrap">
+      <div class="eyebrow">Wall-clock time</div>
+      <h2>Full render of the world</h2>
+      <p class="dim prose">From the renderer's own full-render command to its own "finished" message,
+        timed on the server console. Median of the runs listed; shorter is better.</p>
+      <div class="bars" id="bars" style="margin-top:24px"></div>
+    </div>
+  </section>
+
+  <section id="impact" hidden>
+    <div class="wrap">
+      <div class="eyebrow">Cost while rendering</div>
+      <h2>What the render costs the server</h2>
+      <p class="dim prose">Tick durations come from spark every 10 seconds during the render (50 ms is
+        a full tick: above it the server falls behind). Memory is the peak resident size of the server
+        process and, for VibeMAP, its separate daemon. CPU time is summed over all cores.</p>
+      <div class="table-wrap" style="margin-top:22px"><table id="impact-table"></table></div>
+    </div>
+  </section>
+
+  <section id="work">
+    <div class="wrap">
+      <div class="eyebrow">Not the same work</div>
+      <h2>What each renderer produces</h2>
+      <p class="dim prose">These tools make different maps, so raw speed is only part of the story.
+        BlueMap builds real 3D models and dynmap renders three map styles by default; both do much
+        more work per chunk than a top-down 2D map. Read the times with that in mind.</p>
+      <div class="table-wrap" style="margin-top:22px"><table id="work-table"></table></div>
+    </div>
+  </section>
+
+  <section id="method">
+    <div class="wrap grid cols-2" style="align-items:start">
+      <div>
+        <div class="eyebrow">Method</div>
+        <h2>How the runs are done</h2>
+        <ol class="dim">
+          <li>One renderer at a time: only it and spark (for tick timings) are installed.</li>
+          <li>Each starts from fresh output with its default configuration, apart from a free web
+            port. BlueMap is limited to the Overworld map so every tool renders the same world.</li>
+          <li>Before each run the script waits until the rest of the machine is idle (low CPU and
+            network for a full minute) and records that reading with the result.</li>
+          <li>The script sends the renderer's own full-render command and stops the clock at its own
+            "finished" message. BlueMap logs nothing when done, so its status command is polled every
+            2 seconds.</li>
+          <li>Three runs per renderer, median reported. A renderer whose run takes over 30 minutes is
+            run once, and marked as such.</li>
+          <li>The operating system's file cache is warm for every run (each tool reads the world
+            right before).</li>
+        </ol>
+        <p class="dim">The script is <a href="https://github.com/bladestech/VibeMAP/blob/main/bench/run-bench.py"><code>bench/run-bench.py</code></a>
+          and the raw results are in <a href="data/benchmarks.json"><code>data/benchmarks.json</code></a>.</p>
+      </div>
+      <div>
+        <div class="eyebrow">Setup</div>
+        <h2>World and machine</h2>
+        <dl class="facts" id="facts"></dl>
+        <div class="callout" style="margin-top:22px"><strong>Caveats.</strong> One machine and one world:
+          your hardware, world and settings will give different numbers. squaremap, BlueMap and dynmap
+          can all be tuned for more speed (more threads, fewer maps); these are the settings a new
+          install gets. VibeMAP renders in a separate native process, which is a design advantage, not
+          a tuning trick, and also means it uses CPU outside the server's own limits.</div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-foot">
+  <div class="wrap">
+    <span>VibeMAP · MIT License · not affiliated with Mojang or Microsoft</span>
+    <span><a href="index.html">Overview</a> · <a href="compare.html">Compare</a> · <a href="https://github.com/bladestech/VibeMAP">GitHub</a></span>
+  </div>
+</footer>
+<script src="assets/site.js" type="module"></script>
+<script src="assets/bench.js" type="module"></script>
+</body>
+</html>

@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Compare · VibeMAP, squaremap, BlueMap and dynmap</title>
+<meta name="description" content="An honest feature comparison of Minecraft web maps: VibeMAP, squaremap, BlueMap and dynmap, including where the others are the better choice." />
+<link rel="icon" href="assets/favicon-32.png" sizes="32x32" />
+<link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
+<link rel="stylesheet" href="assets/site.css" />
+<script>try { const t = localStorage.getItem('vibemap.site.theme'); if (t) document.documentElement.dataset.theme = t; } catch {}</script>
+</head>
+<body>
+<header class="site-head">
+  <div class="wrap">
+    <a class="brand" href="index.html"><img src="assets/logo-256.png" alt="" width="32" height="32" /><span>Vibe<b>MAP</b></span></a>
+    <nav class="nav" aria-label="Site">
+      <a href="index.html">Overview</a>
+      <a href="benchmarks.html">Benchmarks</a>
+      <a href="compare.html" aria-current="page">Compare</a>
+      <a href="https://github.com/bladestech/VibeMAP/blob/main/docs/API.md">Plugin API</a>
+      <a href="https://github.com/bladestech/VibeMAP">GitHub</a>
+    </nav>
+    <button class="theme-btn" type="button" aria-label="Switch colour theme" title="Switch colour theme"></button>
+  </div>
+</header>
+
+<main>
+  <section class="hero solo" style="padding-bottom:40px">
+    <div class="wrap">
+      <div>
+        <div class="eyebrow">Compare</div>
+        <h1>Which web map fits your server?</h1>
+        <p class="lead">All four are good projects that make different trade-offs. This page lists what
+          each one does with its default setup, including where VibeMAP is not the best choice.</p>
+        <p class="faint" style="font-size:14px">Checked on 2 December 2026 against VibeMAP 0.3.1,
+          squaremap 1.4.4, BlueMap 5.30 and Dynmap-CE 3.9.0, using their documentation, release notes
+          and the configuration files they generate. Spot a mistake?
+          <a href="https://github.com/bladestech/VibeMAP/issues">Open an issue</a> and it will be fixed.</p>
+      </div>
+    </div>
+  </section>
+
+  <section style="padding-top:40px">
+    <div class="wrap">
+      <div class="legend" aria-hidden="true">
+        <span class="mark yes">Yes</span><span class="mark part">Partly</span><span class="mark no">No</span>
+      </div>
+      <div class="table-wrap">
+        <table class="matrix">
+          <thead>
+            <tr><th scope="col">Feature</th><th scope="col" class="vibe">VibeMAP <span class="faint mono">0.3.1</span></th><th scope="col">squaremap <span class="faint mono">1.4.4</span></th><th scope="col">BlueMap <span class="faint mono">5.30</span></th><th scope="col">dynmap <span class="faint mono">CE 3.9.0</span></th></tr>
+          </thead>
+          <tbody>
+            <tr class="group"><th colspan="5">Rendering and views</th></tr>
+            <tr><td>Map style</td>
+              <td class="vibe">Top-down 2D with texture-realistic colours, plus a 3D terrain view</td>
+              <td>Top-down 2D in the vanilla map style</td>
+              <td>Full 3D: perspective, flat and free-flight views</td>
+              <td>Flat 2D, isometric "surface" and cave maps</td></tr>
+            <tr><td>Interactive 3D</td>
+              <td class="vibe"><span class="mark part">Partly</span><small>3D terrain from height tiles with orbit and sun; blocks are not modelled</small></td>
+              <td><span class="mark no">No</span></td>
+              <td><span class="mark yes">Yes</span><small>Real block geometry you can fly through</small></td>
+              <td><span class="mark part">Partly</span><small>Pre-rendered isometric images at fixed angles</small></td></tr>
+            <tr><td>Cave or underground map</td>
+              <td class="vibe"><span class="mark no">No</span></td>
+              <td><span class="mark no">No</span></td>
+              <td><span class="mark no">No</span><small>No dedicated cave view</small></td>
+              <td><span class="mark yes">Yes</span><small>A cave map is part of the default set</small></td></tr>
+
+            <tr class="group"><th colspan="5">Performance and architecture</th></tr>
+            <tr><td>Renders outside the game server process</td>
+              <td class="vibe"><span class="mark yes">Yes</span><small>A separate native process: no load on the server's heap or threads (it still uses CPU cores)</small></td>
+              <td><span class="mark no">No</span></td>
+              <td><span class="mark part">Partly</span><small>Renders in the server JVM; a standalone CLI also exists</small></td>
+              <td><span class="mark no">No</span></td></tr>
+            <tr><td>Reads region files directly</td>
+              <td class="vibe"><span class="mark yes">Yes</span></td>
+              <td><span class="mark no">No</span><small>Goes through Paper's chunk system</small></td>
+              <td><span class="mark yes">Yes</span></td>
+              <td><span class="mark no">No</span><small>Goes through the server</small></td></tr>
+            <tr><td>Re-renders only what changed</td>
+              <td class="vibe"><span class="mark yes">Yes</span></td>
+              <td><span class="mark yes">Yes</span></td>
+              <td><span class="mark yes">Yes</span></td>
+              <td><span class="mark yes">Yes</span></td></tr>
+            <tr><td>Render without a running server</td>
+              <td class="vibe"><span class="mark yes">Yes</span><small><code>vibemap render</code> CLI</small></td>
+              <td><span class="mark no">No</span></td>
+              <td><span class="mark yes">Yes</span><small>BlueMap CLI</small></td>
+              <td><span class="mark no">No</span></td></tr>
+            <tr><td>Full-render speed</td>
+              <td colspan="4"><a href="benchmarks.html">Measured on the benchmarks page</a>, with the version of every run.</td></tr>
+
+            <tr class="group"><th colspan="5">Live map</th></tr>
+            <tr><td>Live player positions</td>
+              <td class="vibe"><span class="mark yes">Yes</span></td>
+              <td><span class="mark yes">Yes</span></td>
+              <td><span class="mark yes">Yes</span></td>
+              <td><span class="mark yes">Yes</span></td></tr>
+            <tr><td>Chat from the web map</td>
+              <td class="vibe"><span class="mark no">No</span></td>
+              <td><span class="mark no">No</span></td>
+              <td><span class="mark no">No</span></td>
+              <td><span class="mark yes">Yes</span><small>Optional web chat with players in game</small></td></tr>
+            <tr><td>Accounts for map visitors</td>
+              <td class="vibe"><span class="mark no">No</span><small>The map is public; only the editor has a login</small></td>
+              <td><span class="mark no">No</span></td>
+              <td><span class="mark no">No</span></td>
+              <td><span class="mark yes">Yes</span><small>Optional login, which can be required to view</small></td></tr>
+            <tr><td>Widgets on the map</td>
+              <td class="vibe"><span class="mark yes">Yes</span><small>Clock, weather and plugin panels, chosen in the editor</small></td>
+              <td><span class="mark no">No</span></td>
+              <td><span class="mark no">No</span></td>
+              <td><span class="mark part">Partly</span><small>A clock with weather</small></td></tr>
+
+            <tr class="group"><th colspan="5">Markers and editing</th></tr>
+            <tr><td>Draw on the map in the browser</td>
+              <td class="vibe"><span class="mark yes">Yes</span><small>Nested layers, areas, lines and markers with snapping, behind one-time login codes</small></td>
+              <td><span class="mark no">No</span></td>
+              <td><span class="mark no">No</span></td>
+              <td><span class="mark no">No</span><small>Markers via <code>/dmarker</code> commands and signs</small></td></tr>
+            <tr><td>Marker API for other plugins</td>
+              <td class="vibe"><span class="mark yes">Yes</span></td>
+              <td><span class="mark yes">Yes</span></td>
+              <td><span class="mark yes">Yes</span></td>
+              <td><span class="mark yes">Yes</span></td></tr>
+            <tr><td>Animated particle effects from plugins</td>
+              <td class="vibe"><span class="mark yes">Yes</span><small>Fields, emitters and paths: wind, trade routes, smoke</small></td>
+              <td><span class="mark no">No</span></td>
+              <td><span class="mark no">No</span></td>
+              <td><span class="mark no">No</span></td></tr>
+            <tr><td>Third-party addons</td>
+              <td class="vibe"><span class="mark no">No</span><small>A new project: no addons yet</small></td>
+              <td><span class="mark yes">Yes</span></td>
+              <td><span class="mark yes">Yes</span></td>
+              <td><span class="mark yes">Yes</span><small>The largest ecosystem; many plugins integrate with it first</small></td></tr>
+
+            <tr class="group"><th colspan="5">Hosting</th></tr>
+            <tr><td>Built-in web server</td>
+              <td class="vibe"><span class="mark yes">Yes</span></td>
+              <td><span class="mark yes">Yes</span></td>
+              <td><span class="mark yes">Yes</span></td>
+              <td><span class="mark yes">Yes</span></td></tr>
+            <tr><td>Database storage</td>
+              <td class="vibe"><span class="mark no">No</span><small>Files only</small></td>
+              <td><span class="mark no">No</span></td>
+              <td><span class="mark yes">Yes</span><small>File or SQL</small></td>
+              <td><span class="mark yes">Yes</span><small>Files, SQLite, MySQL, PostgreSQL or S3</small></td></tr>
+
+            <tr class="group"><th colspan="5">Platforms and project</th></tr>
+            <tr><td>Server software</td>
+              <td class="vibe">Paper, Purpur</td>
+              <td>Paper, Folia, Fabric, NeoForge, Sponge</td>
+              <td>Paper, Spigot, Folia, Fabric, Forge, NeoForge, Sponge, CLI</td>
+              <td>Spigot and Paper, Fabric, Forge</td></tr>
+            <tr><td>Minecraft versions</td>
+              <td class="vibe">26.1 and newer</td>
+              <td>Many, across years of releases</td>
+              <td>Many, across years of releases</td>
+              <td>Many; the community edition continues from 3.8</td></tr>
+            <tr><td>Runs on any CPU</td>
+              <td class="vibe"><span class="mark part">Partly</span><small>x86_64 Windows and Linux only: the native daemon has no ARM build yet</small></td>
+              <td><span class="mark yes">Yes</span><small>Anywhere Java runs</small></td>
+              <td><span class="mark yes">Yes</span><small>Anywhere Java runs</small></td>
+              <td><span class="mark yes">Yes</span><small>Anywhere Java runs</small></td></tr>
+            <tr><td>First released</td>
+              <td class="vibe">2026</td><td>2021</td><td>2019</td><td>2011</td></tr>
+            <tr><td>License</td>
+              <td class="vibe">MIT</td><td>MIT</td><td>MIT</td><td>Apache 2.0</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <section>
+    <div class="wrap">
+      <div class="eyebrow">In short</div>
+      <h2>Pick the one that fits</h2>
+      <div class="grid cols-2" style="margin-top:24px">
+        <article class="card reveal"><h3>BlueMap</h3><p class="dim" style="margin:0">The choice for a real 3D map visitors can fly through. Mature, with database storage and builds for almost every server platform.</p></article>
+        <article class="card reveal"><h3>dynmap</h3><p class="dim" style="margin:0">The veteran, with the largest addon ecosystem, web chat, visitor logins, cave maps and database storage. Its full renders do the most work.</p></article>
+        <article class="card reveal"><h3>squaremap</h3><p class="dim" style="margin:0">A light, proven 2D map in the vanilla style, on Paper, Folia, Fabric, NeoForge and Sponge, with plenty of integrations.</p></article>
+        <article class="card reveal" style="border-color:var(--border-strong)"><h3>VibeMAP</h3><p class="dim" style="margin:0">Fast renders outside the server process, game-like 2D colours with a 3D terrain view, an in-browser editor and plugin particles. For Paper and Purpur 26.1+ on x86_64, and still young.</p></article>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer class="site-foot">
+  <div class="wrap">
+    <span>VibeMAP · MIT License · not affiliated with Mojang, Microsoft, or the other projects named here</span>
+    <span><a href="index.html">Overview</a> · <a href="benchmarks.html">Benchmarks</a> · <a href="https://github.com/bladestech/VibeMAP">GitHub</a></span>
+  </div>
+</footer>
+<script src="assets/site.js" type="module"></script>
+</body>
+</html>

@@ -1,0 +1,48 @@
+{
+  "world": {
+    "chunks": 148225,
+    "regions": 196,
+    "size": "1.4 GB",
+    "description": "Overworld, seed \"vibemap\", pregenerated with Chunky to a 3,072-block radius"
+  },
+  "server": "Paper 26.3",
+  "machine": null,
+  "renderers": [
+    {
+      "id": "vibemap",
+      "name": "VibeMAP",
+      "url": "https://github.com/bladestech/VibeMAP",
+      "produces": "Top-down 2D map with texture-realistic colours and biome blending, 7 zoom levels (WebP), plus height tiles for the 3D view and relief shading",
+      "where": "A native daemon outside the server process reads the region files",
+      "threads": "All cores (12 here)",
+      "status": "pending"
+    },
+    {
+      "id": "squaremap",
+      "name": "squaremap",
+      "url": "https://github.com/jpenilla/squaremap",
+      "produces": "Top-down 2D map in the vanilla map style with biome blending, 4 zoom levels (PNG)",
+      "where": "Inside the server JVM, through Paper's chunk system",
+      "threads": "Default (scales with cores)",
+      "status": "pending"
+    },
+    {
+      "id": "bluemap",
+      "name": "BlueMap",
+      "url": "https://github.com/BlueMap-Minecraft/BlueMap",
+      "produces": "Full 3D models of the terrain (hires tiles) plus lowres tiles for distant views; perspective, flat and free-flight views",
+      "where": "Inside the server JVM, reading region files itself",
+      "threads": "2 render threads (default)",
+      "status": "pending"
+    },
+    {
+      "id": "dynmap",
+      "name": "dynmap",
+      "url": "https://github.com/webbukkit/dynmap",
+      "produces": "Three maps per world by default: flat (top-down), surface (isometric 3D-style) and cave, each with its own zoom levels",
+      "where": "Inside the server JVM",
+      "threads": "Default (full renders use few threads unless parallelrendercnt is set)",
+      "status": "pending"
+    }
+  ]
+}
