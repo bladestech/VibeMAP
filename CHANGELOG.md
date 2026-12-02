@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+- **Relief shading is on by default** in 2D. Viewers who turn it off keep it off (remembered per
+  browser). Servers without height tiles grey the Relief button out, like 3D.
+
+### Fixed
+- Icons looked jagged on standard-density screens: they now render at even sizes with strokes of
+  at least 1.5 px, and the tint only shows on large icons.
+
 ## [0.3.0] - 2026-12-02
 
 The editor moves to its own page with a login, admins choose the widgets visitors see, and every

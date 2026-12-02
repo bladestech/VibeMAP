@@ -24,6 +24,15 @@ interface Slider {
 
 const DEG = 180 / Math.PI;
 const EXPAND_KEY = 'vibemap.terrainDock';
+/** The viewer's relief choice: '1' on, '0' off; absent = the default (on). */
+const RELIEF_KEY = 'vibemap.relief';
+
+function storedRelief(): boolean | null {
+  try {
+    const v = localStorage.getItem(RELIEF_KEY);
+    return v === '1' ? true : v === '0' ? false : null;
+  } catch { return null; }
+}
 
 /**
  * Terrain chrome: a 2D | 3D segmented control plus a Relief toggle in the navbar's
@@ -52,6 +61,8 @@ export class TerrainUI {
   private resetBtn: HTMLButtonElement;
   private syncInput: HTMLInputElement;
   private reliefInput: HTMLInputElement;
+  /** True once the viewer has chosen relief themselves; only then does relief open the 2D dock. */
+  private reliefChosen = false;
   private qualitySelect: HTMLSelectElement;
   private pitch: Slider;
   private az: Slider;
@@ -101,6 +112,10 @@ export class TerrainUI {
       this.btnRelief.disabled = true;
       this.btnRelief.title = 'Relief shading needs WebGL2';
     }
+    // Relief is on by default; a viewer's own choice (remembered per browser) wins.
+    const chosen = storedRelief();
+    this.reliefChosen = chosen === true;
+    host.renderer.relief = host.renderer.canTerrain && (chosen ?? true);
     this.btn2d.addEventListener('click', () => { if (this.in3d()) this.toggle3D(); });
     this.btn3d.addEventListener('click', () => { if (!this.in3d()) this.toggle3D(); });
     this.btnRelief.addEventListener('click', () => this.toggleRelief());
@@ -163,6 +178,7 @@ export class TerrainUI {
     this.reliefInput.parentElement!.classList.add('td-relief');
     this.reliefInput.addEventListener('change', () => {
       this.host.renderer.relief = this.reliefInput.checked;
+      this.rememberRelief();
       this.host.invalidate();
       this.sync();
     });
@@ -355,16 +371,26 @@ export class TerrainUI {
     this.sync();
   }
 
-  /** Servers without height tiles can still run 2D; grey out the 3D entry. */
+  /** Servers without height tiles can still run 2D; grey out 3D and relief. */
   setHeightsAvailable(on: boolean): void {
     if (on || !this.host.renderer.canTerrain) return;
     this.btn3d.disabled = true;
     this.btn3d.title = 'This server publishes no height tiles — 3D unavailable';
+    this.btnRelief.disabled = true;
+    this.btnRelief.title = 'This server publishes no height tiles — relief unavailable';
+    this.host.renderer.relief = false;
+    this.sync();
+  }
+
+  private rememberRelief(): void {
+    this.reliefChosen = true;
+    try { localStorage.setItem(RELIEF_KEY, this.host.renderer.relief ? '1' : '0'); } catch { /* storage blocked */ }
   }
 
   toggleRelief(): void {
-    if (!this.host.renderer.canTerrain) return;
+    if (!this.host.renderer.canTerrain || this.btnRelief.disabled) return;
     this.host.renderer.relief = !this.host.renderer.relief;
+    this.rememberRelief();
     this.host.invalidate();
     this.sync();
     toast(this.host.renderer.relief ? 'Relief hillshade on' : 'Relief hillshade off', 'mountain');
@@ -383,7 +409,8 @@ export class TerrainUI {
     this.btnRelief.setAttribute('aria-pressed', String(relief));
     this.btnRelief.classList.toggle('on', relief);
     this.reliefInput.checked = relief;
-    const show = mode3d || relief;
+    // In 2D the dock (light settings for relief) appears only when the viewer turned relief on.
+    const show = mode3d || (relief && this.reliefChosen);
     this.dock.hidden = !show;
     this.dock.dataset.mode = mode3d ? '3d' : '2d';
     this.app.classList.toggle('terrain-on', show);
