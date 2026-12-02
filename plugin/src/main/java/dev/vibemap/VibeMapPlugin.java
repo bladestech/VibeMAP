@@ -39,8 +39,10 @@ import org.bukkit.plugin.java.JavaPlugin;
  */
 public final class VibeMapPlugin extends JavaPlugin implements Listener {
 
-    /** Plugin version reported to the daemon. */
-    public static final String VERSION = "0.1.0";
+    /** @return this plugin's version, from its paper-plugin.yml (filled in by the build) */
+    String version() {
+        return getPluginMeta().getVersion();
+    }
     /** Owner name for the built-in widgets. */
     static final String OWNER = "VibeMAP";
 
@@ -168,7 +170,7 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
         updateBuiltinWidgets();
 
         prepareBrandingFolder();
-        getLogger().info("VibeMAP " + VERSION + " enabled; web output " + settings.outDir());
+        getLogger().info("VibeMAP " + version() + " enabled; web output " + settings.outDir());
     }
 
     /** Creates {@code <out-dir>/branding/} with a short readme, where custom logos go. */
@@ -243,7 +245,7 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
             worlds.add(WorldRegistry.helloWorld(w));
         }
         String palette = getDataFolder().toPath().resolve("palette.json").toAbsolutePath().toString();
-        JsonObject h = Protocol.hello(VERSION, settings.outDir(), settings.bind(), settings.port(), settings.mode(),
+        JsonObject h = Protocol.hello(version(), settings.outDir(), settings.bind(), settings.port(), settings.mode(),
                 palette, worlds, settings.ui(), settings.renderThreads(), settings.publicUrl());
         h.getAsJsonObject("web").addProperty("editor_login_minutes", settings.editorLoginMinutes());
         if (paused) {
@@ -490,7 +492,7 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
         int[] c = hub.counts();
         boolean up = daemon.isConnected();
         String url = daemon.url();
-        reply(s, "v" + VERSION + ", daemon " + (up ? "connected" : "not running")
+        reply(s, "v" + version() + ", daemon " + (up ? "connected" : "not running")
                 + (up && url != null ? " at " + url : ""));
         reply(s, "layers " + c[0] + ", markers " + c[1] + ", widgets " + c[2]);
         reply(s, "tile updates: " + (paused ? "PAUSED (/vibemap resume)" : "running"));

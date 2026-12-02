@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+- The plugin logged and reported version 0.1.0 whatever its real version was; it now reads its
+  version from its own plugin metadata.
+
 ## [0.3.1] - 2026-12-02
 
 Sharper icons and relief shading on by default. **Most people only need `VibeMAP-0.3.1.jar`**:
