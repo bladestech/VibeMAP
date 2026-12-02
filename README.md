@@ -13,6 +13,7 @@
 [![Build](https://img.shields.io/github/actions/workflow/status/bladestech/VibeMAP/ci.yml?branch=main&label=build&logo=githubactions&style=for-the-badge&labelColor=1f2328)](https://github.com/bladestech/VibeMAP/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/bladestech/VibeMAP?color=1c8c32&logo=opensourceinitiative&style=for-the-badge&labelColor=1f2328)](LICENSE)
 
+[![Live demo](https://img.shields.io/badge/Live%20demo-2ea043?style=for-the-badge&logo=googlemaps&logoColor=white)](https://bladestech.github.io/VibeMAP/)
 [![Download](https://img.shields.io/badge/Download-2ea043?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTcgMWgydjdsMi41LTIuNSAxLjQgMS40TDggMTEuOCAzLjEgNi45bDEuNC0xLjRMNyA4eiIvPjxwYXRoIGZpbGw9IiNmZmYiIGQ9Ik0yIDEyaDJ2MS41aDhWMTJoMnYzLjVIMnoiLz48L3N2Zz4=)](https://github.com/bladestech/VibeMAP/releases/latest)
 [![Getting started](https://img.shields.io/badge/Getting%20started-2ea043?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTQgMmwxMCA2LTEwIDZ6Ii8+PC9zdmc+)](#quick-install)
 [![Docs](https://img.shields.io/badge/Docs-2ea043?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHBhdGggZmlsbD0iI2ZmZiIgZmlsbC1ydWxlPSJldmVub2RkIiBkPSJNMyAxaDdsNCA0djEwSDN6TTkuNSAxLjhWNS41aDMuN3pNNSA3LjVoNnYxLjNINXpNNSAxMGg2djEuM0g1ek01IDEyLjVoNHYxLjNINXoiLz48L3N2Zz4=)](#documentation)
@@ -24,6 +25,10 @@ VibeMAP is a live web map for Paper and its forks, such as Purpur, in the spirit
 A small Java plugin feeds a native Rust daemon that renders straight from the region files,
 outside the server process, and serves the map itself: texture-realistic colours, live players,
 a 3D terrain view and an admin map editor.
+
+**[Try the live demo](https://bladestech.github.io/VibeMAP/)**: the real UI in your browser,
+on a procedural world with simulated players, particle effects and a working editor (changes
+stay in your tab).
 
 It is fast. A full render of a 148,000-chunk world takes **2.2 seconds instead of about 21** with
 squaremap on the same machine. The method and numbers are in [bench/RESULTS.md](bench/RESULTS.md).

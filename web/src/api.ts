@@ -230,7 +230,8 @@ async function decodeHeight8Bit(buffer: ArrayBuffer): Promise<Uint16Array | null
 }
 
 export async function createBackend(): Promise<Backend> {
-  if (new URLSearchParams(location.search).has('mock')) {
+  // The public demo (GitHub Pages) is built with VITE_DEMO=1 and never looks for a server.
+  if (import.meta.env.VITE_DEMO === '1' || new URLSearchParams(location.search).has('mock')) {
     const { createMockBackend } = await import('./mock');
     return createMockBackend();
   }
