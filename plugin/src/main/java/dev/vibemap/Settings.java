@@ -23,6 +23,7 @@ import org.bukkit.configuration.file.FileConfiguration;
  * @param clockWidget     create the clock widget per world
  * @param weatherWidget   create the weather widget per world
  * @param uiTitle         title shown in the UI
+ * @param branding        branding options for the UI (ui.tagline, logo, favicon, accent, link)
  * @param defaultWorld    world shown first, or empty
  * @param binaryOverride  development path to a daemon binary, or empty
  * @param publicUrl       public base URL for editor links (web.public-url), or empty
@@ -30,7 +31,8 @@ import org.bukkit.configuration.file.FileConfiguration;
 public record Settings(
         String bind, int port, String mode, Object worlds, String outDir, int renderThreads, int maxLod,
         String format, boolean downloadClient, boolean hideInvisible, boolean hideSpectators,
-        boolean clockWidget, boolean weatherWidget, String uiTitle, String defaultWorld, String binaryOverride,
+        boolean clockWidget, boolean weatherWidget, String uiTitle, JsonObject branding, String defaultWorld,
+        String binaryOverride,
         String publicUrl) {
 
     /**
@@ -60,14 +62,32 @@ public record Settings(
                 c.getBoolean("widgets.clock", true),
                 c.getBoolean("widgets.weather", true),
                 c.getString("ui.title", "VibeMAP"),
+                branding(c),
                 c.getString("ui.default-world", ""),
                 c.getString("daemon.binary-override", ""),
                 c.getString("web.public-url", "").trim());
     }
 
+    /**
+     * Branding keys passed to the web UI as-is (trimmed, empty ones left out). The UI validates
+     * them before use: text is never HTML, links must be http(s), the accent must be #rrggbb, and
+     * images are either a file name in {@code <out-dir>/branding/} or an http(s) URL.
+     */
+    private static JsonObject branding(FileConfiguration c) {
+        JsonObject o = new JsonObject();
+        for (String key : new String[] {"tagline", "logo", "favicon", "accent", "link"}) {
+            String v = c.getString("ui." + key);
+            // Tagline may be set to "" on purpose to hide it.
+            if (v != null && (key.equals("tagline") || !v.isBlank())) {
+                o.addProperty(key, v.trim());
+            }
+        }
+        return o;
+    }
+
     /** @return the free-form UI options sent in {@code hello} */
     public JsonObject ui() {
-        JsonObject o = new JsonObject();
+        JsonObject o = branding.deepCopy();
         o.addProperty("title", uiTitle);
         if (defaultWorld != null && !defaultWorld.isEmpty()) {
             o.addProperty("default_world", defaultWorld);

@@ -142,7 +142,28 @@ Players with `vibemap.hidden` never appear on the live map.
 
 `/vibemap render world` force re-renders the whole world. `/vibemap render world 500` re-renders
 the regions within 500 blocks of you, or of the world spawn when run from the console. Normal map
-updates need neither: changed chunks re-render on their own.
+updates need neither: changed chunks re-render on their own. While a render runs, whoever started
+it sees a progress bar with an estimate of the time left, and gets a summary when it finishes; the
+console logs every 10%.
+
+`/vibemap pause` stops tile updates (for example during a build event or heavy load): the map keeps
+its current tiles, changes are remembered, and a running render holds where it is. `/vibemap resume`
+catches up. The pause survives restarts, and `/vibemap status` shows it.
+
+## Branding
+
+Make the map your server's own in the `ui:` section of `plugins/VibeMAP/config.yml`, then run
+`/vibemap reload`:
+
+```yaml
+ui:
+  title: Skyhaven SMP
+  tagline: SURVIVAL · SINCE 2024     # "" hides it
+  logo: logo.png                     # a file in plugins/VibeMAP/web/branding/, or an https:// URL
+  favicon: ""                        # empty = the logo
+  accent: "#ff7a1a"                  # buttons, highlights and selections
+  link: https://discord.gg/yourinvite
+```
 
 ## Running it on a public server
 

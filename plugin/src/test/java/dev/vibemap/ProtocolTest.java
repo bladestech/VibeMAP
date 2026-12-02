@@ -114,8 +114,17 @@ class ProtocolTest {
         }
 
         @Override
-        public void onProgress(String world, long done, long total, double rate) {
-            progress = world + " " + done + "/" + total + " " + rate;
+        public void onProgress(String world, long done, long total, double rate, long job) {
+            progress = world + " " + done + "/" + total + " " + rate + (job >= 0 ? " job" + job : "");
+        }
+
+        String renderDone;
+
+        @Override
+        public void onRenderDone(long job, String world, long regions, long rendered, long chunks, double secs,
+                                 boolean cancelled, String error) {
+            renderDone = job + " " + world + " " + regions + "/" + rendered + " " + chunks + " " + secs + " "
+                    + cancelled + " " + error;
         }
 
         @Override
@@ -138,6 +147,14 @@ class ProtocolTest {
         d.handleLine("{\"t\":\"unknown\"}");
         assertEquals("0.1.0 http://h:8100", r.ready);
         assertEquals("world 5/10 2.5", r.progress);
+        d.handleLine("{\"t\":\"progress\",\"world\":\"world\",\"done\":6,\"total\":10,\"rate\":3.0,\"job\":4}");
+        assertEquals("world 6/10 3.0 job4", r.progress);
+        d.handleLine("{\"t\":\"render_done\",\"job\":4,\"world\":\"world\",\"regions\":10,\"rendered\":8,"
+                + "\"chunks\":900,\"secs\":2.5,\"cancelled\":false}");
+        assertEquals("4 world 10/8 900 2.5 false null", r.renderDone);
+        d.handleLine("{\"t\":\"render_done\",\"job\":5,\"world\":\"world\",\"regions\":0,\"rendered\":0,"
+                + "\"chunks\":0,\"secs\":0,\"cancelled\":false,\"error\":\"disk full\"}");
+        assertEquals("5 world 0/0 0 0.0 false disk full", r.renderDone);
         assertEquals("7 false busy", r.reply);
         assertEquals("http://h:8100", d.url());
         assertFalse(d.isConnected());

@@ -71,9 +71,9 @@
 .et-tool { height: 32px; width: 32px; min-width: 32px; padding: 0; border-radius: 8px; }
 .et-tool.on, .et-tool[aria-pressed='true'] {
   background: linear-gradient(135deg, var(--grass) 0%, var(--grass-deep) 100%);
-  color: #06110a; border-color: transparent; box-shadow: 0 2px 10px var(--glow);
+  color: var(--on-accent, #06110a); border-color: transparent; box-shadow: 0 2px 10px var(--glow);
 }
-.et-tool.on:hover { color: #06110a; }
+.et-tool.on:hover { color: var(--on-accent, #06110a); }
 .et-sep { width: 1px; height: 22px; background: var(--border); margin: 0 3px; flex: none; }
 .et-snap, .et-undo, .et-redo, .et-manage { height: 36px; width: 36px; min-width: 36px; padding: 0; flex: none; }
 .et-snap.on, .et-snap[aria-pressed='true'] {

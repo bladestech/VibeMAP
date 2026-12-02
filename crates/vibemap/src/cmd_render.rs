@@ -44,7 +44,7 @@ pub fn run(args: RenderArgs) -> Result<()> {
         &world,
         &region_dir,
         &mut state,
-        PassOptions { force: args.force, regions: None, cancel: &cancel },
+        PassOptions { force: args.force, regions: None, cancel: &cancel, pause: None },
         |p| {
             let mut err = std::io::stderr();
             let _ = write!(

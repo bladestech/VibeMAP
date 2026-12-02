@@ -50,6 +50,13 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
 
     private final Map<String, Progress> progress = new ConcurrentHashMap<>();
     private final Map<Long, CommandSender> pendingReplies = new ConcurrentHashMap<>();
+    /** Senders waiting for a readable {@code status} reply, by command id. */
+    private final Map<Long, CommandSender> pendingStatus = new ConcurrentHashMap<>();
+    private final RenderTracker renders = new RenderTracker(getLogger());
+    /** Command ids whose successful reply is not echoed (the render tracker reports instead). */
+    private final Set<Long> quietOnSuccess = ConcurrentHashMap.newKeySet();
+    /** Tile updates paused with /vibemap pause; remembered across restarts in {@code paused}. */
+    private volatile boolean paused;
     /** Players waiting for an editor login link, by command id. */
     private final Map<Long, Player> pendingEditorLinks = new ConcurrentHashMap<>();
     private final AtomicLong nextCommandId = new AtomicLong(1);
@@ -71,8 +78,22 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
         }
 
         @Override
-        public void onProgress(String world, long done, long total, double rate) {
+        public void onProgress(String world, long done, long total, double rate, long job) {
             progress.put(world, new Progress(done, total, rate));
+            if (job >= 0) {
+                runOnMain(() -> renders.progress(job, done, total, rate));
+            }
+        }
+
+        @Override
+        public void onRenderDone(long job, String world, long regions, long rendered, long chunks, double secs,
+                                 boolean cancelled, String error) {
+            runOnMain(() -> renders.done(job, regions, rendered, chunks, secs, cancelled, error));
+        }
+
+        @Override
+        public void onDisconnected() {
+            runOnMain(renders::daemonLost);
         }
 
         @Override
@@ -88,7 +109,18 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
                     }
                     return;
                 }
+                CommandSender status = pendingStatus.remove(id);
+                if (status != null) {
+                    sendDaemonStatus(status, ok, message);
+                    return;
+                }
+                if (!ok) {
+                    renders.rejected(id);
+                }
                 CommandSender s = pendingReplies.remove(id);
+                if (quietOnSuccess.remove(id) && ok) {
+                    return;
+                }
                 if (s != null) {
                     s.sendMessage(ok ? "[VibeMAP] " + message : "[VibeMAP] error: " + message);
                 }
@@ -100,6 +132,7 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
     public void onEnable() {
         saveDefaultConfig();
         settings = Settings.from(getConfig(), getDataFolder().toPath());
+        paused = java.nio.file.Files.exists(pausedFile());
         hub = new MarkerHub();
         getServer().getServicesManager().register(VibeMapAPI.class, hub.api(null), this, ServicePriority.Normal);
 
@@ -126,7 +159,30 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
         sched.runTaskTimer(this, this::updateBuiltinWidgets, 100L, 100L);
         updateBuiltinWidgets();
 
+        prepareBrandingFolder();
         getLogger().info("VibeMAP " + VERSION + " enabled; web output " + settings.outDir());
+    }
+
+    /** Creates {@code <out-dir>/branding/} with a short readme, where custom logos go. */
+    private void prepareBrandingFolder() {
+        java.nio.file.Path dir = java.nio.file.Path.of(settings.outDir(), "branding");
+        try {
+            java.nio.file.Files.createDirectories(dir);
+            java.nio.file.Path readme = dir.resolve("README.txt");
+            if (!java.nio.file.Files.exists(readme)) {
+                java.nio.file.Files.writeString(readme, """
+                        Put your own logo or favicon here (png, jpg, webp, gif, svg or ico), then set
+                        ui.logo / ui.favicon in plugins/VibeMAP/config.yml to the file name, for example:
+
+                          ui:
+                            logo: logo.png
+
+                        and run /vibemap reload. Square images of at least 128x128 look best.
+                        """);
+            }
+        } catch (java.io.IOException e) {
+            getLogger().warning("Could not create the branding folder " + dir + ": " + e.getMessage());
+        }
     }
 
     @Override
@@ -134,6 +190,11 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
         if (daemon != null) {
             daemon.shutdown();
         }
+    }
+
+    @EventHandler
+    public void onJoin(org.bukkit.event.player.PlayerJoinEvent event) {
+        renders.rejoined(event.getPlayer());
     }
 
     @EventHandler
@@ -174,8 +235,40 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
             worlds.add(WorldRegistry.helloWorld(w));
         }
         String palette = getDataFolder().toPath().resolve("palette.json").toAbsolutePath().toString();
-        return Protocol.hello(VERSION, settings.outDir(), settings.bind(), settings.port(), settings.mode(),
+        JsonObject h = Protocol.hello(VERSION, settings.outDir(), settings.bind(), settings.port(), settings.mode(),
                 palette, worlds, settings.ui(), settings.renderThreads(), settings.publicUrl());
+        if (paused) {
+            h.addProperty("paused", true);
+        }
+        return h;
+    }
+
+    private java.nio.file.Path pausedFile() {
+        return getDataFolder().toPath().resolve("paused");
+    }
+
+    /** Remembers the pause state (a marker file) so it survives restarts, and tells the daemon. */
+    private void setPaused(CommandSender s, boolean on) {
+        paused = on;
+        try {
+            if (on) {
+                java.nio.file.Files.writeString(pausedFile(),
+                        "Tile updates are paused. Run /vibemap resume (or delete this file) to continue.\n");
+            } else {
+                java.nio.file.Files.deleteIfExists(pausedFile());
+            }
+        } catch (java.io.IOException e) {
+            getLogger().warning("Could not save the pause state: " + e.getMessage());
+        }
+        hello = buildHello();
+        renders.setPaused(on);
+        if (daemon.isConnected()) {
+            daemon.send(Protocol.command(nextCommandId.getAndIncrement(), on ? "pause" : "resume", new JsonObject()));
+        }
+        reply(s, on
+                ? "tile updates paused: the map keeps its current tiles, changes are remembered, and a running"
+                        + " render holds where it is. /vibemap resume continues; this survives restarts."
+                : "tile updates resumed: remembered changes and held renders continue now");
     }
 
     private PlayerTracker newPlayerTracker() {
@@ -335,7 +428,12 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
         JsonObject args = new JsonObject();
         args.addProperty("world", world);
         if (radius == null) {
-            sendCommand(s, "render_full", args);
+            long id = sendCommand(s, "render_full", args, false);
+            if (id >= 0) {
+                renders.start(id, s, world, "Full render");
+                reply(s, "full render of " + world + " queued; "
+                        + (s instanceof Player ? "progress shows in the bar at the top" : "progress is logged here every 10%"));
+            }
         } else {
             // The daemon needs a centre: the sender's position when they stand in that world,
             // otherwise the world spawn (console, or a player in another world).
@@ -354,16 +452,29 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
             args.addProperty("x", x);
             args.addProperty("z", z);
             args.addProperty("radius", radius);
-            sendCommand(s, "render_radius", args);
+            long id = sendCommand(s, "render_radius", args, false);
+            if (id >= 0) {
+                renders.start(id, s, world, "Radius render (" + radius + " blocks)");
+                reply(s, "radius render of " + world + " queued around " + Math.round(x) + ", " + Math.round(z)
+                        + (s instanceof Player ? "; progress shows in the bar at the top" : ""));
+            }
         }
     }
 
     void commandPause(CommandSender s) {
-        sendCommand(s, "pause", new JsonObject());
+        if (paused) {
+            reply(s, "tile updates are already paused; /vibemap resume continues");
+            return;
+        }
+        setPaused(s, true);
     }
 
     void commandResume(CommandSender s) {
-        sendCommand(s, "resume", new JsonObject());
+        if (!paused) {
+            reply(s, "tile updates are not paused");
+            return;
+        }
+        setPaused(s, false);
     }
 
     void commandStatus(CommandSender s) {
@@ -373,12 +484,14 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
         reply(s, "v" + VERSION + ", daemon " + (up ? "connected" : "not running")
                 + (up && url != null ? " at " + url : ""));
         reply(s, "layers " + c[0] + ", markers " + c[1] + ", widgets " + c[2]);
-        for (Map.Entry<String, Progress> en : progress.entrySet()) {
-            Progress p = en.getValue();
-            reply(s, en.getKey() + ": " + p.done() + "/" + p.total() + " (" + String.format("%.1f", p.rate()) + "/s)");
+        reply(s, "tile updates: " + (paused ? "PAUSED (/vibemap resume)" : "running"));
+        for (String line : renders.statusLines()) {
+            reply(s, line);
         }
         if (up) {
-            sendCommand(s, "status", new JsonObject());
+            long id = nextCommandId.getAndIncrement();
+            pendingStatus.put(id, s);
+            daemon.send(Protocol.command(id, "status", new JsonObject()));
         }
     }
 
@@ -388,11 +501,16 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
         players = newPlayerTracker();
         hello = buildHello();
         updateBuiltinWidgets();
+        if (daemon.isConnected()) {
+            // Branding and other UI options apply without a daemon restart.
+            daemon.send(Protocol.ui(settings.ui()));
+        }
         JsonArray sync = hub.syncOps();
         if (daemon.isConnected() && !sync.isEmpty()) {
             daemon.send(Protocol.markers(sync));
         }
-        reply(s, "configuration reloaded; web, world and render settings apply after the daemon restarts");
+        reply(s, "configuration reloaded; branding applies on the next page load, web, world and render"
+                + " settings after the daemon restarts");
     }
 
     /** Asks the daemon for a one-time editor login link for {@code s}, a player. */
@@ -415,14 +533,52 @@ public final class VibeMapPlugin extends JavaPlugin implements Listener {
     }
 
     private void sendCommand(CommandSender s, String cmd, JsonObject args) {
+        sendCommand(s, cmd, args, true);
+    }
+
+    /**
+     * Sends a daemon command; its reply goes to {@code s}.
+     *
+     * @return the command id, or -1 when the daemon isn't running
+     */
+    private long sendCommand(CommandSender s, String cmd, JsonObject args, boolean echoReply) {
         if (!daemon.isConnected()) {
             reply(s, "the daemon is not running");
-            return;
+            return -1;
         }
         long id = nextCommandId.getAndIncrement();
         pendingReplies.put(id, s);
+        if (!echoReply) {
+            // Only failures are worth echoing; success is reported by the render tracker.
+            quietOnSuccess.add(id);
+        }
         daemon.send(Protocol.command(id, cmd, args));
-        reply(s, "sent " + cmd + " (command " + id + ")");
+        return id;
+    }
+
+    /** Readable {@code status} reply: {"paused", "busy", "done", "total", "rate"}. */
+    private void sendDaemonStatus(CommandSender s, boolean ok, String message) {
+        if (!ok) {
+            reply(s, "daemon status failed: " + message);
+            return;
+        }
+        try {
+            JsonObject st = com.google.gson.JsonParser.parseString(message).getAsJsonObject();
+            boolean busy = st.has("busy") && !st.get("busy").isJsonNull();
+            if (!busy) {
+                reply(s, "renderer: idle");
+                return;
+            }
+            long done = st.get("done").getAsLong();
+            long total = st.get("total").getAsLong();
+            long pct = total > 0 ? done * 100 / total : 0;
+            reply(s, "renderer: working on " + st.get("busy").getAsString() + ", " + pct + "% ("
+                    + RenderTracker.fmt(done) + "/" + RenderTracker.fmt(total) + " regions, "
+                    + RenderTracker.fmt(Math.round(st.get("rate").getAsDouble())) + " chunks/s)"
+                    + (st.has("paused") && st.get("paused").getAsBoolean() ? ", held by pause" : ""));
+        } catch (RuntimeException e) {
+            reply(s, "daemon status: " + message);
+        }
     }
 
     private static void reply(CommandSender s, String msg) {

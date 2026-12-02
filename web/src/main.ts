@@ -26,6 +26,7 @@ import { TerrainUI } from './terrainui';
 import { Sidebar, Popover } from './shell';
 import { ParticleLayer, type ParticleQuality } from './effects';
 import { EffectsPanel } from './effectspanel';
+import { readBranding, applyBranding } from './branding';
 
 const app = document.getElementById('app')!;
 
@@ -948,8 +949,7 @@ async function init(): Promise<void> {
   heights.tileSize = settings.tile_size;
   for (const w of settings.worlds) heights.setMinY(w.name, w.min_y ?? -64);
   terrain.setHeightsAvailable(settings.heights === true);
-  const title = (settings.ui?.title as string) || 'VibeMAP';
-  document.title = `${title} — live world map`;
+  applyBranding(readBranding(settings.ui as Record<string, unknown> | undefined));
 
   const hash = parseHash();
   const names = settings.worlds.map(w => w.name);

@@ -27,7 +27,7 @@ fn pass(
 ) -> vibemap::engine::RenderReport {
     let cancel = AtomicBool::new(false);
     engine
-        .render_world("world", region_dir, state, PassOptions { force, regions: None, cancel: &cancel }, |_| {})
+        .render_world("world", region_dir, state, PassOptions { force, regions: None, cancel: &cancel, pause: None }, |_| {})
         .unwrap()
 }
 
@@ -97,7 +97,7 @@ fn region_filter_and_cancellation() {
             "world",
             &region_dir,
             &mut state,
-            PassOptions { force: false, regions: Some(&filter), cancel: &cancel },
+            PassOptions { force: false, regions: Some(&filter), cancel: &cancel, pause: None },
             |_| {},
         )
         .unwrap();
@@ -114,7 +114,7 @@ fn region_filter_and_cancellation() {
             "world",
             &region_dir,
             &mut state,
-            PassOptions { force: true, regions: None, cancel: &cancelled },
+            PassOptions { force: true, regions: None, cancel: &cancelled, pause: None },
             |_| {},
         )
         .unwrap();
@@ -207,4 +207,48 @@ fn heights_off_writes_no_height_tiles() {
         assert!(tile_path(&out, "world", lod, 0, 0, "webp").exists());
         assert!(!height_tile_path(&out, "world", lod, 0, 0).exists(), "lod {lod}");
     }
+}
+
+/// `/vibemap pause` during a render: the pass holds while the flag is set and finishes the
+/// moment it is cleared, without restarting or losing work.
+#[test]
+fn paused_pass_holds_until_resumed() {
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+
+    let t = TempDir::new("pause");
+    let region_dir = t.path().join("world").join("region");
+    let out = t.path().join("out");
+    write_region(&region_dir, 0, 0, &[chunk(0, 0, 1, 0, 0), chunk(1, 0, 1, 0, 0)]);
+    let engine = engine(&out);
+    let paused = Arc::new(AtomicBool::new(true));
+    let done = Arc::new(AtomicBool::new(false));
+
+    let report = std::thread::scope(|s| {
+        let handle = s.spawn(|| {
+            let cancel = AtomicBool::new(false);
+            let mut state = RenderState::empty(RenderState::state_path(&out, "world"));
+            let r = engine
+                .render_world(
+                    "world",
+                    &region_dir,
+                    &mut state,
+                    PassOptions { force: true, regions: None, cancel: &cancel, pause: Some(&paused) },
+                    |_| {},
+                )
+                .unwrap();
+            done.store(true, Ordering::SeqCst);
+            r
+        });
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(!done.load(Ordering::SeqCst), "a paused pass must not finish");
+        paused.store(false, Ordering::SeqCst);
+        let start = Instant::now();
+        let r = handle.join().unwrap();
+        assert!(start.elapsed() < Duration::from_secs(10), "resumes promptly");
+        r
+    });
+    assert!(!report.cancelled);
+    assert_eq!(report.chunks_rendered, 2);
+    assert!(tile_path(&out, "world", 0, 0, 0, "webp").exists());
 }

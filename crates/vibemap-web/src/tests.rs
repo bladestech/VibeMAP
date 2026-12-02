@@ -404,6 +404,36 @@ async fn tile_200_304_404() {
 }
 
 #[tokio::test]
+async fn branding_serves_images_safely() {
+    let dir = TempDir::new("branding");
+    let state = state_with_tiles(&dir);
+    let b = dir.0.join("branding");
+    std::fs::create_dir_all(&b).unwrap();
+    std::fs::write(b.join("logo.png"), b"PNG-logo").unwrap();
+    std::fs::write(b.join("Mark_2.SVG"), b"<svg/>").unwrap();
+    std::fs::write(b.join("notes.txt"), b"secret").unwrap();
+    std::fs::write(dir.0.join("markers.json"), b"{}").unwrap();
+    let addr = spawn(router(state)).await;
+
+    let resp = get(addr, "/branding/logo.png", &[]).await;
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.body, b"PNG-logo");
+    assert_eq!(resp.header("content-type"), Some("image/png"));
+    let csp = resp.header("content-security-policy").expect("csp");
+    assert!(csp.contains("sandbox") && csp.contains("default-src 'none'"), "csp was {csp}");
+
+    let resp = get(addr, "/branding/Mark_2.SVG", &[]).await;
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.header("content-type"), Some("image/svg+xml"));
+
+    // Not images, traversal, hidden files and missing files are all plain 404s.
+    for path in ["/branding/notes.txt", "/branding/..%2Fmarkers.json", "/branding/.hidden.png",
+                 "/branding/missing.png", "/branding/"] {
+        assert_eq!(get(addr, path, &[]).await.status, 404, "{path}");
+    }
+}
+
+#[tokio::test]
 async fn tile_negative_coords_png_and_lod_dir() {
     let dir = TempDir::new("tile-png");
     let addr = spawn(router(state_with_tiles(&dir))).await;

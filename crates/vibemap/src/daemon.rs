@@ -55,8 +55,9 @@ enum Job {
     Dirty { world: String, regions: Vec<(i32, i32)> },
     /// Autosave finished: re-check hinted regions now.
     Saved { world: String },
-    /// Re-render regions (None = all) ignoring the render state.
-    Force { world: String, regions: Option<HashSet<(i32, i32)>> },
+    /// Re-render regions (None = all) ignoring the render state. `job` is the plugin's command
+    /// id, echoed in progress and `render_done` so the plugin can report back to whoever asked.
+    Force { world: String, regions: Option<HashSet<(i32, i32)>>, job: Option<u64> },
 }
 
 #[derive(Default)]
@@ -98,8 +99,8 @@ struct Scheduler {
     version: u64,
 }
 
-/// A queued forced render: world, and optionally the region filter (None = all regions).
-type ForcedJob = (String, Option<HashSet<(i32, i32)>>);
+/// A queued forced render: world, the region filter (None = all regions) and the job id.
+type ForcedJob = (String, Option<HashSet<(i32, i32)>>, Option<u64>);
 
 impl Scheduler {
     fn run(mut self, rx: std_mpsc::Receiver<Job>) {
@@ -110,17 +111,17 @@ impl Scheduler {
             if self.shared.stopping() {
                 break;
             }
-            self.pass(name, false, None);
+            self.pass(name, false, None, None);
         }
 
         let mut next_recheck = Instant::now() + RECHECK_INTERVAL;
         while !self.shared.stopping() {
             if !self.shared.paused() {
-                while let Some((world, regions)) = self.forced.pop_front() {
+                while let Some((world, regions, job)) = self.forced.pop_front() {
                     if self.shared.stopping() {
                         break;
                     }
-                    self.pass(&world, true, regions.as_ref());
+                    self.pass(&world, true, regions.as_ref(), job);
                 }
                 if Instant::now() >= next_recheck {
                     self.recheck_hints();
@@ -156,7 +157,7 @@ impl Scheduler {
                     self.recheck_world(&world);
                 }
             }
-            Job::Force { world, regions } => self.forced.push_back((world, regions)),
+            Job::Force { world, regions, job } => self.forced.push_back((world, regions, job)),
         }
     }
 
@@ -174,12 +175,12 @@ impl Scheduler {
         if let Some(set) = self.hints.remove(world)
             && !set.is_empty()
         {
-            self.pass(world, false, Some(&set));
+            self.pass(world, false, Some(&set), None);
         }
     }
 
     /// Run one render pass for `world`, reporting progress and publishing changed tiles.
-    fn pass(&mut self, world: &str, force: bool, regions: Option<&HashSet<(i32, i32)>>) {
+    fn pass(&mut self, world: &str, force: bool, regions: Option<&HashSet<(i32, i32)>>, job: Option<u64>) {
         let Some(dir) = self.regions_dir.get(world).cloned() else { return };
         let Some(mut state) = self.states.remove(world) else { return };
         *self.shared.status.lock() = Status { busy: Some(world.to_owned()), ..Status::default() };
@@ -187,7 +188,7 @@ impl Scheduler {
         let out = self.out.clone();
         let shared = self.shared.clone();
         let name = world.to_owned();
-        let opts = PassOptions { force, regions, cancel: &self.shared.stop };
+        let opts = PassOptions { force, regions, cancel: &self.shared.stop, pause: Some(&self.shared.paused) };
         let result = self.engine.render_world(world, &dir, &mut state, opts, |p: Progress| {
             {
                 let mut st = shared.status.lock();
@@ -195,18 +196,32 @@ impl Scheduler {
                 st.total = p.total;
                 st.rate = p.rate;
             }
-            let _ = out.send(DaemonMsg::Progress { world: name.clone(), done: p.done, total: p.total, rate: p.rate });
+            let _ = out.send(DaemonMsg::Progress { world: name.clone(), done: p.done, total: p.total, rate: p.rate, job });
         });
         self.states.insert(world.to_owned(), state);
         self.shared.status.lock().busy = None;
 
         match result {
-            Ok(report) => self.finish_pass(world, force, &report),
-            Err(e) => plugin_log(&self.out, "error", format!("render pass for {world} failed: {e:#}")),
+            Ok(report) => self.finish_pass(world, force, &report, job),
+            Err(e) => {
+                plugin_log(&self.out, "error", format!("render pass for {world} failed: {e:#}"));
+                if let Some(job) = job {
+                    let _ = self.out.send(DaemonMsg::RenderDone {
+                        job,
+                        world: world.to_owned(),
+                        regions: 0,
+                        rendered: 0,
+                        chunks: 0,
+                        secs: 0.0,
+                        cancelled: false,
+                        error: Some(format!("{e:#}")),
+                    });
+                }
+            }
         }
     }
 
-    fn finish_pass(&mut self, world: &str, force: bool, report: &RenderReport) {
+    fn finish_pass(&mut self, world: &str, force: bool, report: &RenderReport, job: Option<u64>) {
         tracing::info!(
             world,
             force,
@@ -225,7 +240,20 @@ impl Scheduler {
             done: report.regions_total,
             total: report.regions_total,
             rate: report.chunks_per_sec(),
+            job,
         });
+        if let Some(job) = job {
+            let _ = self.out.send(DaemonMsg::RenderDone {
+                job,
+                world: world.to_owned(),
+                regions: report.regions_total,
+                rendered: report.regions_rendered,
+                chunks: report.chunks_rendered,
+                secs: report.elapsed.as_secs_f64(),
+                cancelled: report.cancelled,
+                error: None,
+            });
+        }
     }
 
     /// Grow the world's tile bounds and announce every changed tile at every lod.
@@ -267,6 +295,8 @@ struct Ctx {
     worlds: HashSet<String>,
     /// Whether the web server, and so the editor API, runs in this process.
     serve_web: bool,
+    /// Whether static files (settings.json, ...) are written into the output directory.
+    serve_static: bool,
     /// Base of editor login links: web.public-url when set, else the ready URL.
     link_base: String,
 }
@@ -295,6 +325,7 @@ impl Ctx {
                 tracing::trace!(world = %world, time, ?weather, "world info");
             }
             PluginMsg::Markers { ops } => self.apply_markers(ops),
+            PluginMsg::Ui { ui } => self.set_ui(ui),
             PluginMsg::Command { id, cmd, args } => self.command(id, cmd, &args),
             PluginMsg::Shutdown => return Flow::Shutdown,
         }
@@ -329,10 +360,26 @@ impl Ctx {
         }
     }
 
+    /// Branding and other UI options changed (`/vibemap reload`): new page loads get them, and
+    /// the static settings.json is rewritten when static output is on.
+    fn set_ui(&self, ui: Value) {
+        self.app.settings.write().ui = ui;
+        if self.serve_static {
+            let app = self.app.clone();
+            let out = self.out.clone();
+            tokio::spawn(async move {
+                if let Err(e) = write_static(app).await {
+                    plugin_log(&out, "error", format!("writing static settings failed: {e}"));
+                }
+            });
+        }
+        tracing::info!("UI options updated");
+    }
+
     fn command(&self, id: u64, cmd: CommandKind, args: &Value) {
         let result: Result<String, String> = match cmd {
-            CommandKind::RenderFull => self.render_full(args),
-            CommandKind::RenderRadius => self.render_radius(args),
+            CommandKind::RenderFull => self.render_full(id, args),
+            CommandKind::RenderRadius => self.render_radius(id, args),
             CommandKind::Pause => {
                 self.shared.paused.store(true, Ordering::Relaxed);
                 Ok("paused".to_owned())
@@ -356,20 +403,29 @@ impl Ctx {
         if self.worlds.contains(world) { Ok(world.to_owned()) } else { Err(format!("unknown world {world}")) }
     }
 
-    fn render_full(&self, args: &Value) -> Result<String, String> {
-        let world = self.known_world(args)?;
-        self.send_job(Job::Force { world, regions: None });
-        Ok("queued".to_owned())
+    /// Reply for a queued render, noting when updates are paused.
+    fn queued(&self, what: String) -> String {
+        if self.shared.paused() {
+            format!("{what}; tile updates are paused, so it starts after /vibemap resume")
+        } else {
+            what
+        }
     }
 
-    fn render_radius(&self, args: &Value) -> Result<String, String> {
+    fn render_full(&self, id: u64, args: &Value) -> Result<String, String> {
+        let world = self.known_world(args)?;
+        self.send_job(Job::Force { world, regions: None, job: Some(id) });
+        Ok(self.queued("queued".to_owned()))
+    }
+
+    fn render_radius(&self, id: u64, args: &Value) -> Result<String, String> {
         let world = self.known_world(args)?;
         let num = |k: &str| args.get(k).and_then(Value::as_f64).ok_or_else(|| format!("missing args.{k}"));
         let (x, z, radius) = (num("x")?, num("z")?, num("radius")?);
         let regions = radius_regions(x, z, radius)?;
         let count = regions.len();
-        self.send_job(Job::Force { world, regions: Some(regions) });
-        Ok(format!("queued {count} regions"))
+        self.send_job(Job::Force { world, regions: Some(regions), job: Some(id) });
+        Ok(self.queued(format!("queued {count} regions")))
     }
 
     /// Creates a one-time editor login token and returns the URL that carries it in the fragment.
@@ -562,6 +618,7 @@ pub async fn run() -> anyhow::Result<i32> {
         worlds,
         ui,
         render_threads,
+        paused,
     } = *first
     else {
         return fail(out_tx, writer, 2, "first message must be hello".to_owned()).await;
@@ -653,6 +710,10 @@ pub async fn run() -> anyhow::Result<i32> {
     }
 
     let shared = Arc::new(Shared::default());
+    if paused {
+        shared.paused.store(true, Ordering::Relaxed);
+        plugin_log(&out_tx, "info", "tile updates start paused (/vibemap resume to continue)".to_owned());
+    }
     let (job_tx, job_rx) = std_mpsc::channel::<Job>();
     let scheduler = Scheduler {
         engine,
@@ -691,6 +752,7 @@ pub async fn run() -> anyhow::Result<i32> {
         shared: shared.clone(),
         worlds: worlds.iter().map(|w| w.name.clone()).collect(),
         serve_web,
+        serve_static,
         link_base: link_base(web.public_url.as_deref(), &url),
     };
     let mut last_save = Instant::now();

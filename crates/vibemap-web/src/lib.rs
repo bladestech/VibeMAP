@@ -174,6 +174,7 @@ fn app(state: Arc<AppState>, stop: Arc<watch::Sender<bool>>, cors_any: bool) -> 
         .route("/api/editor/logout", post(editor::logout_handler))
         .route("/api/editor/ops", post(editor::ops_handler))
         .route("/tiles/{world}/{lod}/{file}", get(tile_handler))
+        .route("/branding/{file}", get(branding_handler))
         .fallback(ui_handler)
         .layer(DefaultBodyLimit::max(BODY_LIMIT))
         .layer(CompressionLayer::new())
@@ -386,6 +387,55 @@ fn not_found() -> Response {
     StatusCode::NOT_FOUND.into_response()
 }
 
+/// Content type of an allowed branding image, by extension (case-insensitive). The name must be
+/// a plain file name: letters, digits, `.`, `_`, `-`, starting with a letter or digit, ≤ 64 chars.
+fn branding_content_type(name: &str) -> Option<&'static str> {
+    let b = name.as_bytes();
+    let plain = !b.is_empty()
+        && b.len() <= 64
+        && b[0].is_ascii_alphanumeric()
+        && b.iter().all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_' | b'-'))
+        && !name.contains("..");
+    if !plain {
+        return None;
+    }
+    let ext = name.rsplit_once('.')?.1.to_ascii_lowercase();
+    Some(match ext.as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "svg" => "image/svg+xml",
+        "ico" => "image/x-icon",
+        _ => return None,
+    })
+}
+
+/// `GET /branding/{file}`: the server's own logo and favicon from `out_dir/branding/`
+/// (`ui.logo` / `ui.favicon` in config.yml). Images only, and every response carries a
+/// sandboxing CSP so an SVG opened directly can't run scripts on the map's origin.
+async fn branding_handler(State(ctx): State<Ctx>, Path(file): Path<String>) -> Response {
+    let Some(content_type) = branding_content_type(&file) else { return not_found() };
+    let path = ctx.app.out_dir.join("branding").join(&file);
+    let Ok(meta) = tokio::fs::metadata(&path).await else { return not_found() };
+    if !meta.is_file() || meta.len() > 4 * 1024 * 1024 {
+        return not_found();
+    }
+    let Ok(body) = tokio::fs::read(&path).await else { return not_found() };
+    (
+        [
+            (header::CONTENT_TYPE, content_type.to_owned()),
+            (header::CACHE_CONTROL, "public, max-age=300".to_owned()),
+            (
+                header::CONTENT_SECURITY_POLICY,
+                "default-src 'none'; img-src 'self' data:; style-src 'unsafe-inline'; sandbox".to_owned(),
+            ),
+        ],
+        body,
+    )
+        .into_response()
+}
+
 async fn tile_handler(
     State(ctx): State<Ctx>,
     Path((world, lod, file)): Path<(String, String, String)>,
@@ -444,6 +494,7 @@ struct Assets;
 /// Paths that belong to the API or tiles and must never fall back to the SPA shell.
 fn is_reserved(path: &str) -> bool {
     path == "api" || path.starts_with("api/") || path == "tiles" || path.starts_with("tiles/")
+        || path == "branding" || path.starts_with("branding/")
 }
 
 fn embedded(key: &str) -> Option<Response> {

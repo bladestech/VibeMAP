@@ -55,12 +55,17 @@ pub enum PluginMsg {
         ui: serde_json::Value,
         #[serde(default)]
         render_threads: Option<usize>,
+        /// Start with tile updates paused (the plugin remembers /vibemap pause across restarts).
+        #[serde(default)]
+        paused: bool,
     },
     Dirty { world: String, chunks: Vec<[i32; 2]> },
     Saved { world: String },
     Players { players: Vec<Player> },
     WorldInfo { world: String, time: u32, weather: vibemap_markers::WeatherState },
     Markers { ops: Vec<MarkerOp> },
+    /// New UI options (branding) after `/vibemap reload`; replaces the hello `ui`.
+    Ui { ui: serde_json::Value },
     Command {
         id: u64,
         cmd: CommandKind,
@@ -74,7 +79,28 @@ pub enum PluginMsg {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub enum DaemonMsg {
     Ready { protocol: u32, version: String, url: String },
-    Progress { world: String, done: u64, total: u64, rate: f64 },
+    /// Render progress. `job` is the plugin's command id for forced renders (`render_full`,
+    /// `render_radius`) and absent for routine passes (startup scan, live updates).
+    Progress {
+        world: String,
+        done: u64,
+        total: u64,
+        rate: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        job: Option<u64>,
+    },
+    /// A forced render finished (or was cancelled or failed).
+    RenderDone {
+        job: u64,
+        world: String,
+        regions: u64,
+        rendered: u64,
+        chunks: u64,
+        secs: f64,
+        cancelled: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     Reply { id: u64, ok: bool, message: String },
     Log { level: String, msg: String },
 }

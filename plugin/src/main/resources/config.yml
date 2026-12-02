@@ -49,8 +49,21 @@ widgets:
   weather: true
 
 ui:
-  # Title shown in the map header.
+  # Branding: make the map your server's own. All of these apply on /vibemap reload (viewers
+  # see them on their next page load).
+  # Server name in the header, loading screen and browser tab.
   title: VibeMAP
+  # Small line under the name. Leave empty ("") to hide it.
+  tagline: LIVE WORLD ATLAS
+  # Your logo: a file you put in plugins/VibeMAP/web/branding/ (png, jpg, webp, gif, svg or ico),
+  # for example logo.png, or an https:// URL. Square, at least 128x128. Empty = the VibeMAP logo.
+  logo: ""
+  # Browser tab icon, same rules as logo. Empty = the logo.
+  favicon: ""
+  # Accent colour for buttons, highlights and selections, as #rrggbb. Empty = VibeMAP green.
+  accent: ""
+  # Clicking the logo opens this page, for example your website or Discord invite. Empty = no link.
+  link: ""
   # World shown first when the map opens. Empty = the first enabled world.
   default-world: ""
 

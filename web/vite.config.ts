@@ -22,7 +22,8 @@ export default defineConfig({
     ? {
         proxy: {
           '/api': { target: process.env.VIBEMAP_API, changeOrigin: true },
-          '/tiles': { target: process.env.VIBEMAP_API, changeOrigin: true }
+          '/tiles': { target: process.env.VIBEMAP_API, changeOrigin: true },
+          '/branding': { target: process.env.VIBEMAP_API, changeOrigin: true }
         }
       }
     : undefined

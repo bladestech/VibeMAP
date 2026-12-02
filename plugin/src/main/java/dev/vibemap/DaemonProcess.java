@@ -41,11 +41,32 @@ public final class DaemonProcess {
 
         /**
          * @param world world name
-         * @param done  chunks or regions done
-         * @param total total chunks or regions
-         * @param rate  recent rate in items per second
+         * @param done  regions done
+         * @param total total regions
+         * @param rate  recent rate in chunks per second
+         * @param job   command id of the render this belongs to, or -1 for routine passes
          */
-        void onProgress(String world, long done, long total, double rate);
+        void onProgress(String world, long done, long total, double rate, long job);
+
+        /**
+         * A render started with a command finished, stopped or failed.
+         *
+         * @param job       command id
+         * @param world     world name
+         * @param regions   regions in the pass
+         * @param rendered  regions that were re-rendered
+         * @param chunks    chunks rendered
+         * @param secs      duration in seconds
+         * @param cancelled whether it stopped early (daemon shutdown)
+         * @param error     error text, or null
+         */
+        default void onRenderDone(long job, String world, long regions, long rendered, long chunks, double secs,
+                                  boolean cancelled, String error) {
+        }
+
+        /** The daemon process exited (it is restarted with backoff unless the plugin is stopping). */
+        default void onDisconnected() {
+        }
 
         /**
          * @param id      command id
@@ -214,6 +235,7 @@ public final class DaemonProcess {
                 break;
             }
             connected = false;
+            listener.onDisconnected();
             if (stopping) {
                 break;
             }
@@ -302,7 +324,11 @@ public final class DaemonProcess {
                 listener.onReady(version, url);
             }
             case "progress" -> listener.onProgress(str(msg, "world"), lng(msg, "done"), lng(msg, "total"),
-                    msg.has("rate") ? msg.get("rate").getAsDouble() : 0.0);
+                    msg.has("rate") ? msg.get("rate").getAsDouble() : 0.0, msg.has("job") ? lng(msg, "job") : -1);
+            case "render_done" -> listener.onRenderDone(lng(msg, "job"), str(msg, "world"), lng(msg, "regions"),
+                    lng(msg, "rendered"), lng(msg, "chunks"), msg.has("secs") ? msg.get("secs").getAsDouble() : 0.0,
+                    msg.has("cancelled") && msg.get("cancelled").getAsBoolean(),
+                    msg.has("error") && !msg.get("error").isJsonNull() ? msg.get("error").getAsString() : null);
             case "reply" -> listener.onReply(lng(msg, "id"), msg.has("ok") && msg.get("ok").getAsBoolean(),
                     str(msg, "message"));
             case "log" -> logDaemon(str(msg, "level"), str(msg, "msg"));

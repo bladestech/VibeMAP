@@ -30,6 +30,18 @@ public final class Protocol {
      * @param renderThreads  render thread count, 0 = auto
      * @return the hello message
      */
+    /**
+     * Builds the {@code ui} message: new UI options (branding) after a config reload.
+     *
+     * @param ui the options, as in {@code hello}
+     * @return the message
+     */
+    public static JsonObject ui(JsonObject ui) {
+        JsonObject o = tag("ui");
+        o.add("ui", ui);
+        return o;
+    }
+
     public static JsonObject hello(String pluginVersion, String outDir, String bind, int port, String mode,
                                    String paletteFile, List<JsonObject> worlds, JsonObject ui, int renderThreads) {
         return hello(pluginVersion, outDir, bind, port, mode, paletteFile, worlds, ui, renderThreads, null);

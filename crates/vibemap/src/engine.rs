@@ -50,6 +50,9 @@ pub struct PassOptions<'a> {
     pub regions: Option<&'a HashSet<(i32, i32)>>,
     /// Set to stop: regions not yet started are skipped, the pass returns early.
     pub cancel: &'a AtomicBool,
+    /// While set, the pass holds between region batches and continues where it was when
+    /// cleared (`/vibemap pause` during a long render).
+    pub pause: Option<&'a AtomicBool>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -239,6 +242,9 @@ impl Engine {
             });
 
             for batch in &batches {
+                while opts.pause.is_some_and(|p| p.load(Ordering::Relaxed)) && !opts.cancel.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
                 let t = Instant::now();
                 let state_ref: &RenderState = state;
                 let outcomes: Vec<Outcome> = self.pool.install(|| {

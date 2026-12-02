@@ -164,10 +164,10 @@
 
 .btn.primary {
   background: linear-gradient(135deg, var(--grass) 0%, var(--grass-deep) 100%);
-  color: #06110a; border-color: transparent; font-weight: 700;
+  color: var(--on-accent, #06110a); border-color: transparent; font-weight: 700;
   box-shadow: 0 2px 12px var(--glow);
 }
-.btn.primary:hover { filter: brightness(1.08); color: #06110a; }
+.btn.primary:hover { filter: brightness(1.08); color: var(--on-accent, #06110a); }
 .btn.ghost { border-color: var(--border); color: var(--text-dim); }
 .btn.danger { color: var(--danger); }
 .btn.danger:hover { background: rgba(248, 113, 113, 0.14); color: var(--danger); }
@@ -365,3 +365,12 @@
   .nav-kbd { display: none; }
 }
 .mode-3d .vignette { opacity: 0.3; }
+
+/* ---------- branding ---------- */
+a.brand-link { color: inherit; text-decoration: none; border-radius: var(--radius-sm); }
+a.brand-link:hover .brand-name { color: var(--grass); }
+/* A server's own logo: keep its aspect ratio inside the square slot, no forced glow. */
+.brand-mark.custom, .splash-mark.custom { object-fit: contain; box-shadow: none; background: transparent; }
+.brand-tag[hidden] { display: none; }
+
+.rail-btn[hidden] { display: none; }

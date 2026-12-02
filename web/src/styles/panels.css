@@ -197,7 +197,7 @@ mark { background: var(--active); color: var(--grass); border-radius: 3px; paddi
 .tri svg { width: 12px; height: 12px; }
 .tri svg path { stroke-width: 3; }
 .tri[aria-checked='true'] {
-  background: var(--grass); border-color: var(--grass); color: #04140a;
+  background: var(--grass); border-color: var(--grass); color: var(--on-accent, #04140a);
   box-shadow: 0 0 10px var(--glow), inset 0 1px 0 rgba(255, 255, 255, 0.3);
 }
 .tri[aria-checked='mixed'] {

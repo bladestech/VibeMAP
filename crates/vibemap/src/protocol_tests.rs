@@ -18,7 +18,8 @@ fn hello_full() {
             "render_threads":4}"#,
     );
     match msg {
-        PluginMsg::Hello { protocol, plugin_version, out_dir, web, palette_path, worlds, ui, render_threads } => {
+        PluginMsg::Hello { protocol, plugin_version, out_dir, web, palette_path, worlds, ui, render_threads, paused } => {
+            assert!(!paused, "paused defaults to false");
             assert_eq!(protocol, 1);
             assert_eq!(plugin_version, "1.0.0");
             assert_eq!(out_dir, "C:/vm/out");
@@ -222,9 +223,22 @@ fn daemon_messages_serialise_with_tag() {
     assert_eq!(v["t"], "ready");
     assert_eq!(v["url"], "http://127.0.0.1:8100/");
 
-    let v = serde_json::to_value(DaemonMsg::Progress { world: "w".into(), done: 1, total: 4, rate: 2.5 }).unwrap();
+    let v = serde_json::to_value(DaemonMsg::Progress { world: "w".into(), done: 1, total: 4, rate: 2.5, job: None }).unwrap();
     assert_eq!(v["t"], "progress");
     assert_eq!(v["total"], 4);
+    assert!(v.get("job").is_none(), "routine passes carry no job");
+
+    let v = serde_json::to_value(DaemonMsg::Progress { world: "w".into(), done: 2, total: 4, rate: 1.0, job: Some(7) }).unwrap();
+    assert_eq!(v["job"], 7);
+
+    let v = serde_json::to_value(DaemonMsg::RenderDone {
+        job: 7, world: "w".into(), regions: 12, rendered: 10, chunks: 9000, secs: 3.5, cancelled: false, error: None,
+    })
+    .unwrap();
+    assert_eq!(v["t"], "render_done");
+    assert_eq!(v["job"], 7);
+    assert_eq!(v["chunks"], 9000);
+    assert!(v.get("error").is_none());
 
     let v = serde_json::to_value(DaemonMsg::Reply { id: 3, ok: false, message: "nope".into() }).unwrap();
     assert_eq!(v["t"], "reply");
@@ -233,4 +247,25 @@ fn daemon_messages_serialise_with_tag() {
     let v = serde_json::to_value(DaemonMsg::Log { level: "warn".into(), msg: "m".into() }).unwrap();
     assert_eq!(v["t"], "log");
     assert_eq!(v["level"], "warn");
+}
+
+#[test]
+fn ui_message_and_paused_hello() {
+    let msg: PluginMsg = serde_json::from_str(r##"{"t":"ui","ui":{"title":"Skyblock","accent":"#ff8800"}}"##).unwrap();
+    match msg {
+        PluginMsg::Ui { ui } => {
+            assert_eq!(ui["title"], "Skyblock");
+            assert_eq!(ui["accent"], "#ff8800");
+        }
+        other => panic!("expected ui, got {other:?}"),
+    }
+    let msg: PluginMsg = serde_json::from_str(
+        r#"{"t":"hello","protocol":1,"plugin_version":"x","out_dir":"o","web":{"bind":"0.0.0.0","port":8100,"mode":"server"},
+            "worlds":[],"paused":true}"#,
+    )
+    .unwrap();
+    match msg {
+        PluginMsg::Hello { paused, .. } => assert!(paused),
+        other => panic!("expected hello, got {other:?}"),
+    }
 }
