@@ -1,5 +1,39 @@
 # Changelog
 
+## [0.2.0] - 2026-12-02
+
+A redesigned map UI and particle effects for plugins. **Most people only need
+`VibeMAP-0.2.0.jar`**: replace the old jar in `plugins/` and restart. The separate
+`vibemap-0.2.0-*` binaries are optional, for rendering without a server.
+
+### New UI
+- Layers, Players, Waypoints and Effects live in a left icon rail with one docked panel; on
+  phones the rail is a bottom tab bar and panels open as a sheet you can drag closed.
+- The navbar has a centred search field, a 2D | 3D switch, a red Edit button and a settings
+  menu (theme, particles, and which widgets, overview map and coordinates bar to show).
+- A carbon-green theme matching the logo, with lighter, cheaper glass and solid fallbacks
+  when the browser or OS asks for less transparency.
+- Polished panels (layer tree, live player rows, waypoint actions), widgets that collapse to
+  one-line chips (the default on phones), a grouped search palette with recent searches,
+  richer marker popups with coordinates and copy, and a slim 3D dock with an Adjust panel.
+
+### Particle effects API
+- Plugins can draw moving particles with three generic building blocks: **fields** (particles
+  flow across an area along directions the plugin supplies: wind, pollution, economy flow),
+  **emitters** (particles from a point: smoke, sparks, activity) and **paths** (particles
+  along a line: trade routes, traffic). VibeMAP ships no effects of its own; demo mode shows
+  wind, chimney smoke, caravans and a portal. See [docs/EFFECTS.md](docs/EFFECTS.md).
+- Viewers switch effects on or off in the Effects tab and choose Off, Low or Full particles
+  (Off by default with reduced motion).
+
+### Fixed
+- A marker inside a higher-layered area couldn't be clicked: points now always win, and among
+  overlapping areas the smallest wins.
+- Area and line popups open where you click instead of at the area's centre (which could be
+  off-screen). Unlabelled markers show their tooltip as the popup title.
+- Leaving 3D left `3d=` in the URL, so reloaded or shared links reopened in 3D.
+- Clicking the player you're following now stops following; the waypoint count stays current.
+
 ## [0.1.3] - 2026-12-01
 
 3D and popup fixes. **Most people only need `VibeMAP-0.1.3.jar`**: replace the old jar in
