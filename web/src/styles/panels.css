@@ -155,7 +155,7 @@
   width: 18px; height: 18px; border-radius: 5px;
   color: var(--diamond); background: rgba(62, 230, 216, 0.1);
 }
-.tree-edit-badge .icon { width: 11px; height: 11px; }
+.tree-edit-badge .icon { width: 12px; height: 12px; }
 
 .twisty {
   width: 20px; height: 20px; flex: none; padding: 0;

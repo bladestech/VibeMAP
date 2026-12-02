@@ -183,23 +183,38 @@ export const MARKER_ICONS: string[] = [
   'bed', 'wheat', 'fish', 'anchor', 'road', 'map', 'waypoint', 'zap'
 ];
 
-/** Stroke width of DOM icons, in grid units. */
+/** Stroke width of large DOM icons, in grid units. */
 export const ICON_STROKE = 1.75;
 /** Opacity of the tint layer. */
 export const ICON_TINT = 0.24;
+/** Thinnest stroke on screen, in CSS px: thinner lines break up on 1x displays. */
+const MIN_STROKE_PX = 1.5;
+/** Smallest icon that gets the tint layer; below it the tint smudges the outline. */
+const TINT_MIN_PX = 20;
+
+/**
+ * Rendered size, stroke (grid units) and tint for a requested icon size. Small sizes are rounded
+ * to even pixels so icons centre on whole pixels in even-sized buttons, and their strokes are
+ * kept at least {@link MIN_STROKE_PX} on screen so lines cover whole pixels instead of smearing.
+ */
+export function iconMetrics(size: number): { px: number; stroke: number; tint: boolean } {
+  let px = Number.isFinite(+size) ? Math.min(256, Math.max(1, +size)) : 18;
+  if (px < 32) px = Math.max(2, Math.round(px / 2) * 2);
+  const strokePx = Math.max(MIN_STROKE_PX, px * ICON_STROKE / 24);
+  return { px, stroke: Math.round(strokePx * 24 / px * 100) / 100, tint: px >= TINT_MIN_PX };
+}
 
 export function iconSvg(name: string, size = 18, cls = ''): string {
   // Names and sizes can come from plugin/editor data: own keys only, numeric size only.
   const paths = hasIcon(name) ? ICON_PATHS[name] : ICON_PATHS.pin;
+  const { px, stroke, tint } = iconMetrics(size);
   let d = '';
   for (const p of paths) {
-    d += p.charCodeAt(0) === 64 /* @ */
-      ? `<path d="${p.slice(1)}" fill="currentColor" fill-opacity="${ICON_TINT}" fill-rule="evenodd" stroke="none"/>`
-      : `<path d="${p}"/>`;
+    if (p.charCodeAt(0) !== 64 /* @ */) d += `<path d="${p}"/>`;
+    else if (tint) d += `<path d="${p.slice(1)}" fill="currentColor" fill-opacity="${ICON_TINT}" fill-rule="evenodd" stroke="none"/>`;
   }
-  const px = Number.isFinite(+size) ? Math.min(256, Math.max(1, +size)) : 18;
   cls = cls.replace(/[^\w -]/g, '');
-  return `<svg class="icon ${cls}" width="${px}" height="${px}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${ICON_STROKE}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+  return `<svg class="icon ${cls}" width="${px}" height="${px}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${stroke}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
 }
 
 /** Canvas paths of an icon: the tint layer (fill even-odd) and the strokes. */

@@ -325,7 +325,7 @@ export class WidgetHost {
     }
     if (win.iconKey !== icon) {
       win.iconKey = icon;
-      win.iconEl.innerHTML = iconSvg(icon, 15);
+      win.iconEl.innerHTML = iconSvg(icon, 14);
     }
     if (win.clock) win.clock.summaryEl = clockSummary ? win.summaryEl : null;
     const sk = clockSummary ? '\u0000clock' : key + '\u0000' + value;
@@ -623,7 +623,8 @@ export class WidgetHost {
       const ww = win.w || 228, wh = win.h || 44;
       const sx = clamp(pr.x + 12, 8, Math.max(8, this.vw - ww - 8));
       const sy = clamp(pr.y + 12, 76, Math.max(76, this.vh - wh - 8));
-      const tx = `${sx.toFixed(1)}px ${sy.toFixed(1)}px`;
+      // Whole pixels: a fractional offset blurs the widget's text and icons on 1x screens.
+      const tx = `${Math.round(sx)}px ${Math.round(sy)}px`;
       if (tx !== win.tx) {
         win.tx = tx;
         win.el.style.translate = tx;
