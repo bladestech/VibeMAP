@@ -79,6 +79,10 @@ pub struct RenderOptions {
     /// Produce height tiles alongside colour tiles (see [`HeightImage`]). When false, no height
     /// work is done at all, even if a height image is passed to the renderer.
     pub heights: bool,
+    /// Render as if nothing existed at or above this Y: columns start at the first open space
+    /// below it. Used for dimensions with a roof (the Nether, ceiling 127) so the map shows the
+    /// floor instead of bedrock. None = render from the real surface.
+    pub ceiling: Option<i32>,
 }
 
 impl Default for RenderOptions {
@@ -90,8 +94,31 @@ impl Default for RenderOptions {
             biome_tint: true,
             biome_blend: 4,
             heights: true,
+            ceiling: None,
         }
     }
+}
+
+/// Exclusive top of the column walk (the walk starts at `top - 1`). With a ceiling, a column
+/// whose surface is above it starts at the first open (invisible) block below the ceiling, so a
+/// roof is skipped; a column solid all the way down shows its top block under the ceiling.
+#[inline]
+fn column_top(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u32, z: u32) -> i32 {
+    let min_y = chunk.min_y();
+    let top = chunk.surface_y(x, z).clamp(min_y, chunk.max_y());
+    let Some(ceiling) = opts.ceiling else { return top };
+    if top <= ceiling {
+        return top;
+    }
+    let cap = ceiling.max(min_y);
+    let mut y = cap - 1;
+    while y >= min_y {
+        if palette.color(chunk.block(x, y, z)).is_invisible() {
+            return y + 1;
+        }
+        y -= 1;
+    }
+    cap
 }
 
 /// Per-column result of the walk, kept so shading can compare heights.
@@ -136,7 +163,7 @@ pub fn walk_chunk(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, out: &
 /// Walks one column from the surface down. See ARCHITECTURE.md §4.5 for the rules.
 fn walk_column(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u32, z: u32) -> Column {
     let min_y = chunk.min_y();
-    let top = chunk.surface_y(x, z).clamp(min_y, chunk.max_y());
+    let top = column_top(chunk, palette, opts, x, z);
     let mut y = top - 1;
     let mut height: Option<i32> = None;
     let mut ground = min_y;
@@ -383,7 +410,7 @@ fn water_lin(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u32, top
 /// Symbolic `walk_column`, same rules, with tints left as coefficients.
 fn walk_column_lin(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u32, z: u32) -> LinColumn {
     let min_y = chunk.min_y();
-    let top = chunk.surface_y(x, z).clamp(min_y, chunk.max_y());
+    let top = column_top(chunk, palette, opts, x, z);
     let mut y = top - 1;
     let mut height: Option<i32> = None;
     let mut ground = min_y;
@@ -442,8 +469,8 @@ fn finish_lin(acc: Lin, acc_a: u32, base: Lin, height: i32, ground: i32, water: 
 }
 
 /// Biome sample of the column's surface (the biome of the block just below the surface).
-fn sample_biome(chunk: &Chunk, palette: &Palette, x: u32, z: u32) -> Sample {
-    let top = chunk.surface_y(x, z).clamp(chunk.min_y(), chunk.max_y());
+fn sample_biome(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u32, z: u32) -> Sample {
+    let top = column_top(chunk, palette, opts, x, z);
     let y = (top - 1).max(chunk.min_y());
     let c = palette.biome_colors(chunk.biome(x, y, z));
     [c.grass[0], c.grass[1], c.grass[2], c.foliage[0], c.foliage[1], c.foliage[2], c.water[0], c.water[1], c.water[2], 1]
@@ -729,6 +756,12 @@ impl RegionRenderer {
         }
     }
 
+    /// Changes the ceiling (see [`RenderOptions::ceiling`]) for the regions rendered next.
+    #[inline]
+    pub fn set_ceiling(&mut self, ceiling: Option<i32>) {
+        self.opts.ceiling = ceiling;
+    }
+
     /// Effective blur radius: 0 when blending is off (or biome tints are), else `biome_blend` capped.
     fn blend_radius(&self) -> usize {
         if self.opts.biome_tint {
@@ -761,7 +794,7 @@ impl RegionRenderer {
         // Biomes are stored per 4x4 block column, so one lookup serves each 4x4 group.
         for gz in 0..4u32 {
             for gx in 0..4u32 {
-                let sample = sample_biome(&self.chunk, &self.palette, gx * 4, gz * 4);
+                let sample = sample_biome(&self.chunk, &self.palette, &self.opts, gx * 4, gz * 4);
                 for z in gz * 4..gz * 4 + 4 {
                     for x in gx * 4..gx * 4 + 4 {
                         let i = ((lz * 16 + z) as usize) * BLEND_N + (lx * 16 + x) as usize;
@@ -1481,6 +1514,43 @@ mod tests {
     }
 
     #[test]
+    fn ceiling_skips_a_roof_and_shows_the_floor() {
+        let p = palette();
+        let bedrock = p.block("minecraft:bedrock");
+        let rack = p.block("minecraft:netherrack");
+        // Sections 0..8 (y 0..127): floor up to y 31, open cave, roof from y 120 to 127.
+        // Column x == 5 is solid netherrack all the way under the roof.
+        let chunk = build_chunk(0, 8, |x, y, _| {
+            if y >= 120 { bedrock } else if y < 32 || x == 5 { rack } else { BlockId::AIR }
+        });
+        let roof = walk(&chunk, &RenderOptions::default());
+        assert_eq!(roof[0].height, 128);
+        let opts = RenderOptions { ceiling: Some(127), ..RenderOptions::default() };
+        let cols = walk(&chunk, &opts);
+        let r = p.color(rack).rgba;
+        assert_eq!(cols[0].height, 32);
+        assert_eq!(cols[0].rgba, [r[0], r[1], r[2], 255]);
+        // Solid to the ceiling: its top block below the ceiling.
+        assert_eq!(cols[5].height, 127);
+        // A ceiling above the surface changes nothing.
+        let high = RenderOptions { ceiling: Some(200), ..RenderOptions::default() };
+        assert_eq!(walk(&chunk, &high)[0].height, 128);
+        // The linear (blended) walk agrees.
+        assert_eq!(walk_column_lin(&chunk, &p, &opts, 0, 0).height, 32);
+    }
+
+    #[test]
+    fn ceiling_below_the_world_is_harmless() {
+        let p = palette();
+        let rack = p.block("minecraft:netherrack");
+        let chunk = build_chunk(0, 2, |_, _, _| rack);
+        let opts = RenderOptions { ceiling: Some(-100), ..RenderOptions::default() };
+        let c = walk(&chunk, &opts)[0];
+        assert_eq!(c.height, 0);
+        assert_eq!(c.rgba[3], 0);
+    }
+
+    #[test]
     fn empty_column_is_transparent_at_min_y() {
         let chunk = build_chunk(-4, 2, |_, _, _| BlockId::AIR);
         let c = col(&chunk, 0, 0);
@@ -2073,7 +2143,7 @@ mod tests {
                 let direct = walk(&chunk, &opts);
                 for z in 0..16u32 {
                     for x in 0..16u32 {
-                        let t: [f32; 9] = std::array::from_fn(|k| f32::from(sample_biome(&chunk, &p, x, z)[k]));
+                        let t: [f32; 9] = std::array::from_fn(|k| f32::from(sample_biome(&chunk, &p, &RenderOptions::default(), x, z)[k]));
                         let lc = walk_column_lin(&chunk, &p, &opts, x, z);
                         let got = lc.lin.eval(&t);
                         let d = direct[(x + z * 16) as usize];

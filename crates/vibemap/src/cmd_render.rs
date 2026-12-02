@@ -30,6 +30,10 @@ pub fn run(args: RenderArgs) -> Result<()> {
         args.threads,
     )?;
     let mut state = RenderState::load_or_empty(RenderState::state_path(&args.out, &world));
+    let ceiling = crate::worldpath::dimension_ceiling(&args.dimension);
+    if !args.force && crate::engine::options_changed(&args.out, &world, ceiling) {
+        tracing::warn!(world = %world, "tiles were rendered with other options; run with --force to redo them all");
+    }
     let cancel = AtomicBool::new(false);
 
     tracing::info!(
@@ -44,7 +48,7 @@ pub fn run(args: RenderArgs) -> Result<()> {
         &world,
         &region_dir,
         &mut state,
-        PassOptions { force: args.force, regions: None, cancel: &cancel, pause: None },
+        PassOptions { force: args.force, regions: None, cancel: &cancel, pause: None, ceiling },
         |p| {
             let mut err = std::io::stderr();
             let _ = write!(
@@ -56,6 +60,12 @@ pub fn run(args: RenderArgs) -> Result<()> {
         },
     )?;
     eprintln!();
+    if args.force
+        && !report.cancelled
+        && let Err(e) = crate::engine::record_options(&args.out, &world, ceiling)
+    {
+        tracing::warn!(error = %e, "could not record render options");
+    }
     println!(
         "rendered {world}: {} of {} regions changed, {} chunks, {:.2} s ({:.0} chunks/s), {:.1} MB lod-0 written, {:.1} MB heights",
         report.regions_rendered,

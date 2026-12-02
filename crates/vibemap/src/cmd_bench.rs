@@ -41,7 +41,7 @@ fn bench_into(args: &BenchArgs, region_dir: &std::path::Path, out: &std::path::P
         BENCH_WORLD,
         region_dir,
         &mut state,
-        PassOptions { force: true, regions: None, cancel: &cancel, pause: None },
+        PassOptions { force: true, regions: None, cancel: &cancel, pause: None, ceiling: None },
         |_| {},
     )?;
 

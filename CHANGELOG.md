@@ -1,5 +1,22 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- **Branding:** set your server's name, tagline, logo, favicon, accent colour and logo link in
+  the `ui:` section of `config.yml`. Logos can be URLs or files in the new `branding/` folder of
+  the web output. `/vibemap reload` applies changes without a restart.
+- **Render progress:** `/vibemap render` now reports back. Whoever started it gets a boss bar
+  with progress, speed and time left, and a summary when it finishes, fails or stops. The console
+  logs every 10%, and `/vibemap status` lists running renders.
+- **Pause tile updates:** `/vibemap pause` and `/vibemap resume`. While paused, changes are
+  remembered and a running render holds where it is. The pause survives restarts.
+
+### Fixed
+- The Nether showed only its bedrock roof. Nether worlds are now drawn below the roof, so you
+  see the floor, lava lakes and fortresses. Existing Nether tiles are re-rendered once,
+  automatically, the first time the new version starts.
+
 ## [0.2.1] - 2026-12-02
 
 For plugin developers; nothing changes for servers. **Most people only need

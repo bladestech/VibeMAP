@@ -11,6 +11,15 @@ pub fn split_dimension(dimension: &str) -> (&str, &str) {
     }
 }
 
+/// Highest Y rendered for a dimension, for dimensions whose roof would otherwise hide
+/// everything: the Nether's bedrock roof tops out at 127. None = render from the surface.
+pub fn dimension_ceiling(dimension: &str) -> Option<i32> {
+    match split_dimension(dimension) {
+        ("minecraft", "the_nether") => Some(127),
+        _ => None,
+    }
+}
+
 /// Probe order: `dimensions/<ns>/<key>/region`, then the legacy per-world folders.
 pub fn candidate_region_dirs(world: &Path, dimension: &str) -> Vec<PathBuf> {
     let (ns, key) = split_dimension(dimension);
@@ -77,6 +86,15 @@ mod tests {
     use super::*;
     use crate::testutil::TempDir;
     use std::fs;
+
+    #[test]
+    fn nether_has_a_ceiling() {
+        assert_eq!(dimension_ceiling("minecraft:the_nether"), Some(127));
+        assert_eq!(dimension_ceiling("the_nether"), Some(127));
+        assert_eq!(dimension_ceiling("minecraft:overworld"), None);
+        assert_eq!(dimension_ceiling("minecraft:the_end"), None);
+        assert_eq!(dimension_ceiling("mod:the_nether"), None);
+    }
 
     #[test]
     fn split_dimension_defaults_namespace() {

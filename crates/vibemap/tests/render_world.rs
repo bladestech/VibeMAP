@@ -27,7 +27,7 @@ fn pass(
 ) -> vibemap::engine::RenderReport {
     let cancel = AtomicBool::new(false);
     engine
-        .render_world("world", region_dir, state, PassOptions { force, regions: None, cancel: &cancel, pause: None }, |_| {})
+        .render_world("world", region_dir, state, PassOptions { force, regions: None, cancel: &cancel, pause: None, ceiling: None }, |_| {})
         .unwrap()
 }
 
@@ -97,7 +97,7 @@ fn region_filter_and_cancellation() {
             "world",
             &region_dir,
             &mut state,
-            PassOptions { force: false, regions: Some(&filter), cancel: &cancel, pause: None },
+            PassOptions { force: false, regions: Some(&filter), cancel: &cancel, pause: None, ceiling: None },
             |_| {},
         )
         .unwrap();
@@ -114,7 +114,7 @@ fn region_filter_and_cancellation() {
             "world",
             &region_dir,
             &mut state,
-            PassOptions { force: true, regions: None, cancel: &cancelled, pause: None },
+            PassOptions { force: true, regions: None, cancel: &cancelled, pause: None, ceiling: None },
             |_| {},
         )
         .unwrap();
@@ -233,7 +233,7 @@ fn paused_pass_holds_until_resumed() {
                     "world",
                     &region_dir,
                     &mut state,
-                    PassOptions { force: true, regions: None, cancel: &cancel, pause: Some(&paused) },
+                    PassOptions { force: true, regions: None, cancel: &cancel, pause: Some(&paused), ceiling: None },
                     |_| {},
                 )
                 .unwrap();

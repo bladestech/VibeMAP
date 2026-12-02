@@ -150,6 +150,10 @@ console logs every 10%.
 its current tiles, changes are remembered, and a running render holds where it is. `/vibemap resume`
 catches up. The pause survives restarts, and `/vibemap status` shows it.
 
+Nether worlds are drawn below the bedrock roof, so the map shows the floor, lava lakes and
+fortresses instead of a flat roof. Existing Nether tiles are re-rendered once, automatically, the
+first time the new version starts.
+
 ## Branding
 
 Make the map your server's own in the `ui:` section of `plugins/VibeMAP/config.yml`, then run

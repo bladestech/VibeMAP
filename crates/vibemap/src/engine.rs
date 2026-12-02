@@ -53,6 +53,38 @@ pub struct PassOptions<'a> {
     /// While set, the pass holds between region batches and continues where it was when
     /// cleared (`/vibemap pause` during a long render).
     pub pause: Option<&'a AtomicBool>,
+    /// Render as if nothing existed at or above this Y (see `RenderOptions::ceiling`); set for
+    /// dimensions with a roof. See [`crate::worldpath::dimension_ceiling`].
+    pub ceiling: Option<i32>,
+}
+
+/// Path of the file recording the render options a world's tiles were made with.
+pub fn options_path(out_dir: &Path, world: &str) -> PathBuf {
+    out_dir.join("state").join(format!("{world}.render-opts"))
+}
+
+/// Text recorded in [`options_path`] for these options. Tiles made before the file existed were
+/// rendered with the defaults, so a missing file reads as `options_fingerprint(None)`.
+pub fn options_fingerprint(ceiling: Option<i32>) -> String {
+    match ceiling {
+        Some(c) => format!("ceiling={c}\n"),
+        None => "ceiling=none\n".to_owned(),
+    }
+}
+
+/// Whether the world's tiles were made with different options and need one full re-render.
+pub fn options_changed(out_dir: &Path, world: &str, ceiling: Option<i32>) -> bool {
+    let recorded = fs::read_to_string(options_path(out_dir, world)).unwrap_or_else(|_| options_fingerprint(None));
+    recorded != options_fingerprint(ceiling)
+}
+
+/// Records the options after a complete full render.
+pub fn record_options(out_dir: &Path, world: &str, ceiling: Option<i32>) -> std::io::Result<()> {
+    let path = options_path(out_dir, world);
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    fs::write(path, options_fingerprint(ceiling))
 }
 
 #[derive(Debug, Clone, Default)]
@@ -252,6 +284,7 @@ impl Engine {
                         .par_iter()
                         .map(|(pos, path)| {
                             let mut w = self.take_worker();
+                            w.rr.set_ceiling(opts.ceiling);
                             let o = self.process_region(&mut w, state_ref, world, region_dir, *pos, path, opts.force, opts.cancel);
                             self.put_worker(w);
                             done.fetch_add(1, Ordering::Relaxed);
@@ -618,6 +651,18 @@ pub fn tiles_for_lods(changed: &[(i32, i32)], max_lod: u32) -> Vec<(u32, i32, i3
 mod tests {
     use super::*;
     use vibemap_render::pyramid::{self, has_visible, rebuild_ancestors};
+
+    #[test]
+    fn render_options_change_is_detected_once() {
+        let t = crate::testutil::TempDir::new("render-opts");
+        // No record: tiles count as made with the defaults.
+        assert!(!options_changed(t.path(), "world", None));
+        assert!(options_changed(t.path(), "world_nether", Some(127)));
+        record_options(t.path(), "world_nether", Some(127)).unwrap();
+        assert!(!options_changed(t.path(), "world_nether", Some(127)));
+        assert!(options_changed(t.path(), "world_nether", None));
+        assert!(options_changed(t.path(), "world_nether", Some(100)));
+    }
 
     #[test]
     fn bounds_grow_from_empty() {

@@ -92,6 +92,8 @@ struct Scheduler {
     out: mpsc::UnboundedSender<DaemonMsg>,
     shared: Arc<Shared>,
     regions_dir: HashMap<String, PathBuf>,
+    /// Render ceiling per world, from its dimension (the Nether's roof).
+    ceilings: HashMap<String, Option<i32>>,
     states: HashMap<String, RenderState>,
     /// Dirty regions per world, waiting for the next recheck.
     hints: HashMap<String, HashSet<(i32, i32)>>,
@@ -106,12 +108,24 @@ impl Scheduler {
     fn run(mut self, rx: std_mpsc::Receiver<Job>) {
         let mut names: Vec<String> = self.regions_dir.keys().cloned().collect();
         names.sort();
-        // Startup: staleness scan of every world against its region headers.
+        // Startup: staleness scan of every world against its region headers. A world whose tiles
+        // were made with other render options (e.g. the Nether before its roof was skipped) gets
+        // one full re-render instead.
         for name in &names {
             if self.shared.stopping() {
                 break;
             }
-            self.pass(name, false, None, None);
+            let ceiling = self.ceiling(name);
+            if engine::options_changed(self.engine.out_dir(), name, ceiling) {
+                plugin_log(&self.out, "info", format!("render settings for {name} changed; re-rendering it once"));
+                if self.pass(name, true, None, None)
+                    && let Err(e) = engine::record_options(self.engine.out_dir(), name, ceiling)
+                {
+                    tracing::warn!(world = %name, error = %e, "could not record render options");
+                }
+            } else {
+                self.pass(name, false, None, None);
+            }
         }
 
         let mut next_recheck = Instant::now() + RECHECK_INTERVAL;
@@ -180,15 +194,21 @@ impl Scheduler {
     }
 
     /// Run one render pass for `world`, reporting progress and publishing changed tiles.
-    fn pass(&mut self, world: &str, force: bool, regions: Option<&HashSet<(i32, i32)>>, job: Option<u64>) {
-        let Some(dir) = self.regions_dir.get(world).cloned() else { return };
-        let Some(mut state) = self.states.remove(world) else { return };
+    fn ceiling(&self, world: &str) -> Option<i32> {
+        self.ceilings.get(world).copied().flatten()
+    }
+
+    /// Returns true when the pass ran to the end (not failed or cancelled).
+    fn pass(&mut self, world: &str, force: bool, regions: Option<&HashSet<(i32, i32)>>, job: Option<u64>) -> bool {
+        let Some(dir) = self.regions_dir.get(world).cloned() else { return false };
+        let Some(mut state) = self.states.remove(world) else { return false };
+        let ceiling = self.ceiling(world);
         *self.shared.status.lock() = Status { busy: Some(world.to_owned()), ..Status::default() };
 
         let out = self.out.clone();
         let shared = self.shared.clone();
         let name = world.to_owned();
-        let opts = PassOptions { force, regions, cancel: &self.shared.stop, pause: Some(&self.shared.paused) };
+        let opts = PassOptions { force, regions, cancel: &self.shared.stop, pause: Some(&self.shared.paused), ceiling };
         let result = self.engine.render_world(world, &dir, &mut state, opts, |p: Progress| {
             {
                 let mut st = shared.status.lock();
@@ -202,7 +222,10 @@ impl Scheduler {
         self.shared.status.lock().busy = None;
 
         match result {
-            Ok(report) => self.finish_pass(world, force, &report, job),
+            Ok(report) => {
+                self.finish_pass(world, force, &report, job);
+                !report.cancelled
+            }
             Err(e) => {
                 plugin_log(&self.out, "error", format!("render pass for {world} failed: {e:#}"));
                 if let Some(job) = job {
@@ -217,6 +240,7 @@ impl Scheduler {
                         error: Some(format!("{e:#}")),
                     });
                 }
+                false
             }
         }
     }
@@ -721,6 +745,7 @@ pub async fn run() -> anyhow::Result<i32> {
         out: out_tx.clone(),
         shared: shared.clone(),
         regions_dir: worlds.iter().map(|w| (w.name.clone(), PathBuf::from(&w.region_dir))).collect(),
+        ceilings: worlds.iter().map(|w| (w.name.clone(), crate::worldpath::dimension_ceiling(&w.dimension))).collect(),
         states: worlds
             .iter()
             .map(|w| (w.name.clone(), RenderState::load_or_empty(RenderState::state_path(&out_dir, &w.name))))
