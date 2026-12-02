@@ -39,7 +39,7 @@ repositories {
 
 dependencies {
     compileOnly("io.papermc.paper:paper-api:26.1.2.build.74-stable")
-    compileOnly("com.github.bladestech:VibeMAP:v0.3.0")
+    compileOnly("com.github.bladestech:VibeMAP:v0.3.1")
 }
 ```
 
@@ -52,7 +52,7 @@ repositories {
 }
 
 dependencies {
-    compileOnly 'com.github.bladestech:VibeMAP:v0.3.0'
+    compileOnly 'com.github.bladestech:VibeMAP:v0.3.1'
 }
 ```
 
@@ -69,7 +69,7 @@ dependencies {
 <dependency>
   <groupId>com.github.bladestech</groupId>
   <artifactId>VibeMAP</artifactId>
-  <version>v0.3.0</version>
+  <version>v0.3.1</version>
   <scope>provided</scope>
 </dependency>
 ```

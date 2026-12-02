@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "dev.vibemap"
-version = "0.3.0"
+version = "0.3.1"
 description = "VibeMAP Paper plugin (vibecoded)"
 
 base {

@@ -1,6 +1,9 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.1] - 2026-12-02
+
+Sharper icons and relief shading on by default. **Most people only need `VibeMAP-0.3.1.jar`**:
+replace the old jar in `plugins/` and restart.
 
 ### Changed
 - **Relief shading is on by default** in 2D. Viewers who turn it off keep it off (remembered per
