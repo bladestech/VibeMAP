@@ -160,6 +160,7 @@ export class TerrainUI {
       this.host.invalidate();
     });
     this.reliefInput = this.toggleRow(light, 'Relief in 2D');
+    this.reliefInput.parentElement!.classList.add('td-relief');
     this.reliefInput.addEventListener('change', () => {
       this.host.renderer.relief = this.reliefInput.checked;
       this.host.invalidate();

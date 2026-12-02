@@ -35,6 +35,10 @@
 
 /* Relief: a plain toggle beside the segment (amber "on" comes from shell.css). */
 .nav-view .nav-relief { height: 36px; padding: 0 10px; gap: 6px; }
+/* Relief is a 2D-only shading (3D always lights the terrain): hide its controls while in 3D. */
+.mode-3d .nav-relief,
+.mode-3d .td-relief,
+.mode-3d .pop-action[data-act="relief"] { display: none; }
 .nav-view .nav-relief:disabled { opacity: 0.45; cursor: not-allowed; transform: none; background: transparent; }
 
 /* ---------- terrain dock ----------
