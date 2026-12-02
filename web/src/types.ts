@@ -107,9 +107,45 @@ export type MarkerOp =
   | { op: 'set_markers'; layer: string; markers: Marker[] }
   | { op: 'upsert_widget'; widget: Widget }
   | { op: 'remove_widget'; id: string }
+  | { op: 'upsert_effect'; effect: Effect }
+  | { op: 'remove_effect'; id: string }
   | { op: 'remove_owner'; owner: string };
 
-export interface WorldMarkers { layers: Layer[]; markers: Marker[] }
+export interface WorldMarkers { layers: Layer[]; markers: Marker[]; effects?: Effect[] }
+
+// ---- particle effects (vibemap-markers/src/effects.rs) ----
+export interface ColorStop { at: number; color: Color }
+export interface ParticleLook {
+  color?: Color | null;
+  ramp?: ColorStop[];
+  size?: number | null;
+  opacity?: number | null;
+  trail?: number | null;
+  density?: number | null;
+  speed_scale?: number | null;
+  glow?: boolean;
+}
+interface EffectBase {
+  id: string;
+  world: string;
+  label?: string | null;
+  default_visible?: boolean;
+  owner?: string | null;
+  min_zoom?: number | null;
+  max_zoom?: number | null;
+  look?: ParticleLook;
+}
+export interface FieldEffect extends EffectBase {
+  type: 'field'; min: Pos; max: Pos; cols: number; rows: number; u: number[]; v: number[];
+}
+export interface EmitterEffect extends EffectBase {
+  type: 'emitter'; pos: Pos; rate: number; lifetime?: number; direction?: number; spread?: number;
+  speed?: number; speed_jitter?: number; drift?: [number, number]; radius?: number;
+}
+export interface PathEffect extends EffectBase {
+  type: 'path'; points: Pos[]; speed?: number; spacing?: number; reverse?: boolean; both_ways?: boolean; closed?: boolean;
+}
+export type Effect = FieldEffect | EmitterEffect | PathEffect;
 export interface Delta { rev: number; world?: string | null; ops: MarkerOp[] }
 
 export interface WorldInfo {

@@ -24,6 +24,8 @@ import { Pulse } from './pulse';
 import { HeightField } from './heights';
 import { TerrainUI } from './terrainui';
 import { Sidebar, Popover } from './shell';
+import { ParticleLayer, type ParticleQuality } from './effects';
+import { EffectsPanel } from './effectspanel';
 
 const app = document.getElementById('app')!;
 
@@ -36,10 +38,12 @@ const tilesCanvas = el('canvas');
 tilesCanvas.id = 'tiles';
 const overlayCanvas = el('canvas');
 overlayCanvas.id = 'overlay';
+const effectsCanvas = el('canvas');
+effectsCanvas.id = 'effects';
 const playerLayer = el('div', 'player-layer');
 const worldWidgets = el('div', 'world-widgets');
 const vignette = el('div', 'vignette');
-map.append(tilesCanvas, overlayCanvas, playerLayer, worldWidgets, vignette);
+map.append(tilesCanvas, effectsCanvas, overlayCanvas, playerLayer, worldWidgets, vignette);
 app.appendChild(map);
 
 const navbar = el('header', 'navbar glass');
@@ -144,6 +148,7 @@ const renderer = new TileRenderer(
   w => settings?.worlds.find(x => x.name === w)?.tile_bounds ?? null
 );
 const playerMarkers = new PlayerMarkers(playerLayer);
+const particles = new ParticleLayer(effectsCanvas);
 const widgetHost = new WidgetHost(map, worldWidgets);
 
 // ---------- 3D terrain ----------
@@ -384,6 +389,13 @@ const sidebar = new Sidebar(app);
 sidebar.addTab('layers', 'layers', 'Layers', layerPanel);
 sidebar.addTab('players', 'users', 'Players', playerPanel);
 sidebar.addTab('waypoints', 'waypoint', 'Waypoints', waypoints);
+const effectsPanel = new EffectsPanel(particles);
+sidebar.addTab('effects', 'wind', 'Effects', effectsPanel);
+sidebar.setTabHidden('effects', true);
+particles.onListChange = () => {
+  sidebar.setTabHidden('effects', particles.list().length === 0);
+  effectsPanel.render();
+};
 sidebar.onChange = id => { if (id === 'waypoints') syncWaypointBadge(); };
 waypoints.onListChange = syncWaypointBadge;
 
@@ -401,6 +413,14 @@ settingsMenu.root.innerHTML = `
       <button role="radio" data-theme-mode="system">${iconSvg('monitor', 14)}<span>Auto</span></button>
       <button role="radio" data-theme-mode="light">${iconSvg('sun', 14)}<span>Light</span></button>
       <button role="radio" data-theme-mode="dark">${iconSvg('moon', 14)}<span>Dark</span></button>
+    </div>
+  </div>
+  <div class="pop-section">
+    <div class="pop-title">Particles</div>
+    <div class="segmented" role="radiogroup" aria-label="Particle effects">
+      <button role="radio" data-quality="off"><span>Off</span></button>
+      <button role="radio" data-quality="low"><span>Low</span></button>
+      <button role="radio" data-quality="full"><span>Full</span></button>
     </div>
   </div>
   <div class="pop-section">
@@ -453,7 +473,28 @@ settingsMenu.root.querySelector('[data-act="copy"]')!.addEventListener('click', 
   void copyLink();
 });
 
+/** Particle quality: saved per browser; reduced-motion viewers start with particles off. */
+function loadQuality(): ParticleQuality {
+  try {
+    const q = localStorage.getItem('vibemap.particles');
+    if (q === 'off' || q === 'low' || q === 'full') return q;
+  } catch { /* blocked */ }
+  return matchMedia('(prefers-reduced-motion: reduce)').matches ? 'off' : 'full';
+}
+particles.quality = loadQuality();
+for (const b of settingsMenu.root.querySelectorAll<HTMLButtonElement>('[data-quality]')) {
+  b.addEventListener('click', () => {
+    particles.quality = b.dataset.quality as ParticleQuality;
+    try { localStorage.setItem('vibemap.particles', particles.quality); } catch { /* blocked */ }
+    syncSettings();
+    effectsPanel.render();
+  });
+}
+
 function syncSettings(): void {
+  for (const b of settingsMenu.root.querySelectorAll<HTMLButtonElement>('[data-quality]')) {
+    b.setAttribute('aria-checked', String(b.dataset.quality === particles.quality));
+  }
   for (const b of settingsMenu.root.querySelectorAll<HTMLButtonElement>('[data-theme-mode]')) {
     b.setAttribute('aria-checked', String(b.dataset.themeMode === theme.mode));
   }
@@ -535,6 +576,8 @@ async function setWorld(name: string, keepView = false): Promise<void> {
   if (world !== name) return;
   layers = wm.layers;
   markers = wm.markers;
+  particles.world = name;
+  particles.setEffects(wm.effects ?? []);
   layerPanel.setData(layers, markers);
   if (editor.active) { editor.ensureActiveLayer(); editor.select(null); editorUI.sync(); }
   refreshVisible();
@@ -596,6 +639,12 @@ function applyMarkerOps(ops: MarkerOp[]): void {
       case 'set_markers':
         markers = markers.filter(m => m.layer !== op.layer).concat(op.markers);
         break;
+      case 'upsert_effect':
+        particles.upsert(op.effect);
+        break;
+      case 'remove_effect':
+        particles.remove(op.id);
+        break;
       case 'remove_owner':
         layers = layers.filter(l => l.owner !== op.owner);
         markers = markers.filter(m => layers.some(l => l.id === m.layer));
@@ -615,6 +664,7 @@ async function resync(): Promise<void> {
   const [wm, ws] = await Promise.all([backend.markers(world), backend.widgets()]);
   layers = wm.layers;
   markers = wm.markers;
+  particles.setEffects(wm.effects ?? []);
   layerPanel.setData(layers, markers);
   if (editor.active) { editor.ensureActiveLayer(); editorUI.sync(); }
   refreshVisible();
@@ -736,7 +786,7 @@ const input = new Input(map, cam, {
 });
 input.setGesture(gesture);
 // Dev-server only (stripped from production builds): lets tests read camera/editor state.
-if (import.meta.env.DEV) (window as unknown as { vm: unknown }).vm = { cam, editor, measure };
+if (import.meta.env.DEV) (window as unknown as { vm: unknown }).vm = { cam, editor, measure, particles };
 
 navbar.querySelector('.nav-search')!.addEventListener('click', () => search.open());
 navbar.querySelector('.nav-measure')!.addEventListener('click', () => {
@@ -762,6 +812,7 @@ function doResize(): void {
   cam.resize(r.width, r.height);
   renderer.resize(r.width, r.height, dpr);
   overlay.resize(r.width, r.height, dpr);
+  particles.resize(r.width, r.height, dpr);
   widgetHost.resize(r.width, r.height);
   overlayDirty = true;
 }
@@ -840,6 +891,7 @@ function frame(now: number): void {
     overlayDirty = false;
     overlayDrew = true;
   }
+  particles.frame(dt, cam);
   playerMarkers.frame(dt, cam, overlay, overlayDrew);
   playersMoved = playerMarkers.moved;
 

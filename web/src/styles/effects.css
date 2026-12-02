@@ -1,0 +1,38 @@
+/* ---------- particle effects ---------- */
+/* Above the tiles (same z-index, later in the DOM), below markers and labels. */
+#effects { z-index: 1; pointer-events: none; }
+
+.fx-note {
+  display: flex; align-items: flex-start; gap: 8px; margin: 4px 4px 10px; padding: 9px 10px;
+  border-radius: var(--radius-sm); border: 1px solid var(--border); background: var(--hover);
+  font: 500 11.5px/1.45 var(--font); color: var(--text-dim);
+}
+.fx-note .icon { color: var(--amber); margin-top: 1px; }
+.fx-list { list-style: none; margin: 0; padding: 2px; display: flex; flex-direction: column; gap: 2px; }
+.fx-label {
+  display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 6px 8px;
+  border-radius: var(--radius-sm); cursor: pointer; transition: background 0.15s;
+}
+.fx-label:hover { background: var(--hover); }
+.fx-icon {
+  width: 30px; height: 30px; flex: none; display: grid; place-items: center; border-radius: 9px;
+  background: var(--active); color: var(--grass); border: 1px solid var(--border);
+}
+.fx-icon.fx-emitter { color: var(--ender); background: rgba(232, 121, 249, 0.12); }
+.fx-icon.fx-path { color: var(--amber); background: rgba(255, 178, 36, 0.12); }
+.fx-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.fx-name { font: 600 12.5px var(--font); color: var(--text); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.fx-kind { font: 500 10.5px var(--font); color: var(--text-faint); letter-spacing: 0.02em; }
+.fx-label input { position: absolute; opacity: 0; pointer-events: none; }
+.fx-switch {
+  position: relative; width: 32px; height: 18px; flex: none; border-radius: 9px;
+  background: var(--border-strong); transition: background 0.2s;
+}
+.fx-switch::after {
+  content: ''; position: absolute; top: 2px; left: 2px; width: 14px; height: 14px; border-radius: 50%;
+  background: #fff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); transition: transform 0.25s var(--spring);
+}
+.fx-label input:checked ~ .fx-switch { background: var(--grass-deep); }
+.fx-label input:checked ~ .fx-switch::after { transform: translateX(14px); }
+.fx-label input:focus-visible ~ .fx-switch { outline: 2px solid var(--grass); outline-offset: 2px; }
+.fx-label:has(input:not(:checked)) .fx-name { color: var(--text-dim); }

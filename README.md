@@ -155,7 +155,8 @@ towns.point("spawn", 0, 0).label("Spawn").tooltip("The hub").update();
 ```
 
 Everything a plugin creates is removed when it disables. The `dev.vibemap.api` package has
-layers, categories, shapes and widgets.
+layers, categories, shapes, widgets and [particle effects](docs/EFFECTS.md): flow fields,
+emitters and paths for wind, pollution, trade routes or anything else that moves.
 
 ## Documentation
 
@@ -165,6 +166,7 @@ layers, categories, shapes and widgets.
 | [Commands and permissions](#commands-and-permissions) | [Admin editor](docs/EDITOR.md) |
 | [Public servers](#running-it-on-a-public-server) and [security](SECURITY.md) | [3D terrain](docs/TERRAIN3D.md) |
 | [Changelog](CHANGELOG.md) | [Benchmarks](bench/RESULTS.md) |
+| [Particle effects API](docs/EFFECTS.md) | |
 
 <details>
 <summary><b>Building from source</b></summary>

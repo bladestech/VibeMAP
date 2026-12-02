@@ -129,7 +129,8 @@ The model behind the module API, shared by daemon and web server. Serde types:
   `Point { pos, icon }`, `Polygon { points, holes }` (areas), `Polyline { points }`, `Circle { center, radius }`, `Rect { min, max }`.
 - **Style**: stroke colour/width/opacity, fill colour/opacity, z-index, min/max zoom.
 - **Widget** (custom window on the map, e.g. a clock or weather): `id`, `title`, `anchor` (corner + offset, or world-anchored pos), `components: Vec<Component>`, `refresh`. Components are a **declarative, safe** set: `Text`, `KeyValue`, `Progress`, `Icon`, `Clock { mc_time, ticking }`, `Weather { state }`, `List`, `Divider`. There is no arbitrary HTML/JS, so the UI renders widgets with consistent styling and animation.
-- A `MarkerStore` applies ops (`upsert_layer`, `remove_layer`, `upsert_marker`, `remove_marker`, `upsert_widget`, `remove_widget`) and emits deltas. It is persisted to `markers.json` so the map works after a restart.
+- **Effect** (moving particles, see [docs/EFFECTS.md](docs/EFFECTS.md)): `id`, `world`, `label`, `owner`, zoom range, a `look`, and one of `Field { min, max, cols, rows, u, v }`, `Emitter { pos, rate, lifetime, direction, spread, speed, drift, radius }`, `Path { points, speed, spacing, reverse, both_ways, closed }`. The browser simulates them; deltas go to the effect's world.
+- A `MarkerStore` applies ops (`upsert_layer`, `remove_layer`, `upsert_marker`, `remove_marker`, `upsert_widget`, `remove_widget`, `upsert_effect`, `remove_effect`) and emits deltas. It is persisted to `markers.json` so the map works after a restart.
 
 ### 4.7 `vibemap-web`
 axum + tokio. Routes:

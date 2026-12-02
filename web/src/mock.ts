@@ -5,7 +5,7 @@ import type { Backend, EditorApi } from './api';
 import type { TileImage } from './renderer';
 import type {
   Settings, WorldMarkers, Widget, LiveHandlers, Marker, Layer, Player, Pos, RichText, WeatherState, MarkerOp,
-  EditorLogin, EditorMe, EditorOpsResult, EditorOpError
+  EditorLogin, EditorMe, EditorOpsResult, EditorOpError, Effect, FieldEffect
 } from './types';
 import { mulberry32, hashString } from './util';
 import { isLand, worldSeed, heightAt, moistureAt } from './noise';
@@ -269,7 +269,63 @@ function buildOverworld(): WorldMarkers {
     label: 'Trailhead', tooltip: 'Editor point marker — change my icon',
     style: { fill: '#ffb224', stroke: '#0c1210', stroke_width: 2, z_index: 40 }
   });
-  return { layers, markers };
+  return { layers, markers, effects: demoEffects(towns, markers) };
+}
+
+/** Demo wind: a prevailing westerly with slow swirls; `phase` drifts the pattern over time. */
+export function demoWind(phase: number): FieldEffect {
+  const cols = 40, rows = 40, half = 4000;
+  const u: number[] = [], v: number[] = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const x = -half + (c + 0.5) * (2 * half / cols), z = -half + (r + 0.5) * (2 * half / rows);
+      const a = x / 900 + phase, b = z / 760 - phase * 0.7;
+      u.push(+(3.2 + 2.6 * Math.sin(b) * Math.cos(a * 0.8) + 1.2 * Math.sin((x + z) / 1300)).toFixed(3));
+      v.push(+(1.9 * Math.sin(a * 1.1 + b * 0.4) - 0.8 * Math.cos(z / 1500)).toFixed(3));
+    }
+  }
+  return {
+    id: 'demo-wind', world: 'world', label: 'Wind', type: 'field',
+    min: { x: -half, z: -half }, max: { x: half, z: half }, cols, rows, u, v,
+    look: {
+      ramp: [
+        { at: 0, color: '#ffffff60' }, { at: 2.5, color: '#f2fff5d0' },
+        { at: 5, color: '#a6f5c0' }, { at: 7.5, color: '#4ee27a' }, { at: 10, color: '#ffc24a' }
+      ],
+      size: 1.6, trail: 16, speed_scale: 4
+    }
+  };
+}
+
+function demoEffects(towns: Town[], markers: Marker[]): Effect[] {
+  const out: Effect[] = [demoWind(0)];
+  // Chimney smoke over every town, bent east by the wind.
+  towns.forEach((t, i) => out.push({
+    id: `smoke-${i}`, world: 'world', label: `${t.name} chimneys`, type: 'emitter',
+    pos: { x: t.pos.x + 18, z: t.pos.z - 12 }, rate: 7, lifetime: 5, direction: 270, spread: 70,
+    speed: 1.6, speed_jitter: 0.6, drift: [1.4, 0.25], radius: 10, min_zoom: -2.2,
+    look: { ramp: [{ at: 0, color: '#f4f6f4e0' }, { at: 0.5, color: '#c9d1cca0' }, { at: 1, color: '#9aa39e00' }], size: 4.5, trail: 0 }
+  }));
+  // Caravans along the first King's Road, both directions.
+  const road = markers.find(m => m.id === 'road-0');
+  if (road && road.type === 'polyline' && road.points) {
+    out.push({
+      id: 'caravans', world: 'world', label: 'Caravans', type: 'path', points: road.points,
+      speed: 22, spacing: 70, both_ways: true,
+      look: { color: '#fff0c4', size: 4.5, trail: 6, glow: true }
+    });
+  }
+  // A shimmering portal at Deepdelve.
+  const deep = towns.find(t => t.name === 'Deepdelve');
+  if (deep) {
+    out.push({
+      id: 'portal', world: 'world', label: 'Deepdelve portal', type: 'emitter',
+      pos: { x: deep.pos.x - 40, z: deep.pos.z + 30 }, rate: 45, lifetime: 1.3, spread: 360, speed: 9, speed_jitter: 4,
+      drift: [0, 0], radius: 6, min_zoom: -2.6,
+      look: { ramp: [{ at: 0, color: '#f5b8ff' }, { at: 0.5, color: '#e879f9c0' }, { at: 1, color: '#7c3aed00' }], size: 2.4, trail: 3, glow: true }
+    });
+  }
+  return out;
 }
 
 function buildNether(): WorldMarkers {
@@ -465,6 +521,15 @@ export function createMockBackend(): Backend {
   function start(): void {
     emitPlayers();
     timers.push(setInterval(() => { stepPlayers(0.5); emitPlayers(); }, 500));
+    // The wind shifts every few seconds, like a weather plugin pushing fresh data.
+    let windPhase = 0;
+    timers.push(setInterval(() => {
+      windPhase += 0.08;
+      const effect = demoWind(windPhase);
+      const wm = worldData.world;
+      if (wm.effects) wm.effects = wm.effects.map(e => e.id === effect.id ? effect : e);
+      handlers?.markers?.({ rev: Date.now(), world: 'world', ops: [{ op: 'upsert_effect', effect }] });
+    }, 4000));
     timers.push(setInterval(() => {
       ticks = (ticks + 20) % 24000;
       const cw = widgets.find(x => x.id === 'clock')!;

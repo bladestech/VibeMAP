@@ -57,4 +57,41 @@ public interface VibeMapAPI {
      * @return a widget builder
      */
     WidgetBuilder widget(String id);
+
+    /**
+     * Starts building a vector-field particle effect (wind, currents): particles stream through a
+     * grid of velocities. Calling {@link FieldBuilder#update()} creates or replaces it.
+     *
+     * @param id effect id, at most 128 characters, unique across all effects
+     * @param world world name
+     * @return a field builder
+     */
+    FieldBuilder field(String id, String world);
+
+    /**
+     * Starts building a particle emitter (smoke, sparks). Calling {@link EmitterBuilder#update()}
+     * creates or replaces it.
+     *
+     * @param id effect id, at most 128 characters, unique across all effects
+     * @param world world name
+     * @return an emitter builder
+     */
+    EmitterBuilder emitter(String id, String world);
+
+    /**
+     * Starts building a path effect: particles travelling along a line. Calling
+     * {@link PathBuilder#update()} creates or replaces it.
+     *
+     * @param id effect id, at most 128 characters, unique across all effects
+     * @param world world name
+     * @return a path builder
+     */
+    PathBuilder path(String id, String world);
+
+    /**
+     * Removes a particle effect (any kind). Unknown ids are ignored.
+     *
+     * @param id effect id
+     */
+    void removeEffect(String id);
 }

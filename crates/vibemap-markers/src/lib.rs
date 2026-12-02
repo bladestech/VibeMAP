@@ -13,6 +13,9 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+mod effects;
+pub use effects::{ColorStop, Effect, EffectKind, ParticleLook};
+
 pub type Id = String;
 
 /// World coordinates in blocks (x, z). y is irrelevant for a top-down map.
@@ -199,6 +202,9 @@ pub enum MarkerOp {
     SetMarkers { layer: Id, markers: Vec<Marker> },
     UpsertWidget { widget: Widget },
     RemoveWidget { id: Id },
+    /// Create or replace a particle effect (see [`Effect`]).
+    UpsertEffect { effect: Effect },
+    RemoveEffect { id: Id },
     /// Remove everything owned by a plugin.
     RemoveOwner { owner: String },
 }
@@ -208,6 +214,9 @@ pub enum MarkerOp {
 pub struct WorldMarkers {
     pub layers: Vec<Layer>,
     pub markers: Vec<Marker>,
+    /// Particle effects in this world.
+    #[serde(default)]
+    pub effects: Vec<Effect>,
 }
 
 /// Delta event pushed over SSE (`markers` / `widgets` events). Ops are already validated.
@@ -227,6 +236,8 @@ pub struct MarkerStore {
     /// layer id → marker id → marker
     markers: BTreeMap<Id, BTreeMap<Id, Marker>>,
     widgets: BTreeMap<Id, Widget>,
+    #[serde(default)]
+    effects: BTreeMap<Id, Effect>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq)]
@@ -506,6 +517,24 @@ impl MarkerStore {
                 }
                 Ok(())
             }
+            MarkerOp::UpsertEffect { effect } => {
+                effects::check_effect(&effect)?;
+                if let Some(old) = self.effects.get(&effect.id)
+                    && old.world != effect.world
+                {
+                    // Tell the old world's clients it is gone; the new world gets the upsert.
+                    out.push((Some(old.world.clone()), MarkerOp::RemoveEffect { id: effect.id.clone() }));
+                }
+                out.push((Some(effect.world.clone()), MarkerOp::UpsertEffect { effect: effect.clone() }));
+                self.effects.insert(effect.id.clone(), effect);
+                Ok(())
+            }
+            MarkerOp::RemoveEffect { id } => {
+                if let Some(e) = self.effects.remove(&id) {
+                    out.push((Some(e.world), MarkerOp::RemoveEffect { id }));
+                }
+                Ok(())
+            }
             MarkerOp::RemoveOwner { owner } => {
                 check_id(&owner, "owner")?;
                 self.remove_owner(&owner, out);
@@ -677,6 +706,17 @@ impl MarkerStore {
             self.widgets.remove(&id);
             out.push((None, MarkerOp::RemoveWidget { id }));
         }
+        let effects: Vec<Id> = self
+            .effects
+            .values()
+            .filter(|e| e.owner.as_deref() == Some(owner))
+            .map(|e| e.id.clone())
+            .collect();
+        for id in effects {
+            if let Some(e) = self.effects.remove(&id) {
+                out.push((Some(e.world), MarkerOp::RemoveEffect { id }));
+            }
+        }
     }
     pub fn rev(&self) -> u64 { self.rev }
     /// Validate and apply ops (bad ops are rejected individually; good ones still apply).
@@ -777,6 +817,9 @@ impl MarkerStore {
             MarkerOp::UpsertWidget { .. } | MarkerOp::RemoveWidget { .. } => {
                 Err(invalid("widgets cannot be changed in the editor"))
             }
+            MarkerOp::UpsertEffect { .. } | MarkerOp::RemoveEffect { .. } => {
+                Err(invalid("effects cannot be changed in the editor"))
+            }
             MarkerOp::RemoveOwner { .. } => Err(invalid("remove_owner is not allowed in the editor")),
         }
     }
@@ -801,7 +844,8 @@ impl MarkerStore {
                 .then(a.style.z_index.cmp(&b.style.z_index))
                 .then_with(|| a.id.cmp(&b.id))
         });
-        WorldMarkers { layers, markers }
+        let effects = self.effects.values().filter(|e| e.world == world).cloned().collect();
+        WorldMarkers { layers, markers, effects }
     }
 
     /// Appends `layer` to `out` after its ancestors. `placed` also stops the recursion on cycles.
@@ -830,6 +874,11 @@ impl MarkerStore {
                 l.parent = None;
             }
         }
+    }
+
+    /// Every effect, all worlds.
+    pub fn effects(&self) -> impl Iterator<Item = &Effect> {
+        self.effects.values()
     }
 
     pub fn widgets(&self) -> Vec<Widget> {

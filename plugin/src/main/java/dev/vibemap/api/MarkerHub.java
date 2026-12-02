@@ -38,6 +38,7 @@ public final class MarkerHub {
     private final Object lock = new Object();
     private final LinkedHashMap<String, LayerEntry> layers = new LinkedHashMap<>();
     private final LinkedHashMap<String, WidgetEntry> widgets = new LinkedHashMap<>();
+    private final LinkedHashMap<String, WidgetEntry> effects = new LinkedHashMap<>();
     private final Deque<JsonObject> pending = new ArrayDeque<>();
 
     /** Creates an empty hub. */
@@ -125,6 +126,35 @@ public final class MarkerHub {
         }
     }
 
+    void upsertEffect(String id, JsonObject effect, String owner) {
+        synchronized (lock) {
+            effects.put(id, new WidgetEntry(effect, owner));
+            // A plugin may push a field every tick: drop a still-pending upsert of the same effect
+            // so only the newest is sent (fields can be tens of kilobytes).
+            pending.removeIf(op -> "upsert_effect".equals(op.get("op").getAsString())
+                && id.equals(op.getAsJsonObject("effect").get("id").getAsString()));
+            JsonObject op = Json.ops("upsert_effect");
+            op.add("effect", effect);
+            pending.add(op);
+        }
+    }
+
+    /**
+     * Removes a particle effect from the mirror and queues {@code remove_effect}.
+     *
+     * @param id effect id
+     */
+    public void removeEffect(String id) {
+        synchronized (lock) {
+            if (effects.remove(id) == null) {
+                return;
+            }
+            JsonObject op = Json.ops("remove_effect");
+            op.addProperty("id", id);
+            pending.add(op);
+        }
+    }
+
     /**
      * Removes a widget from the mirror and queues {@code remove_widget}.
      *
@@ -156,6 +186,7 @@ public final class MarkerHub {
                 }
             }
             widgets.values().removeIf(w -> owner.equals(w.owner));
+            effects.values().removeIf(e -> owner.equals(e.owner));
             JsonObject op = Json.ops("remove_owner");
             op.addProperty("owner", owner);
             pending.add(op);
@@ -183,7 +214,7 @@ public final class MarkerHub {
 
     /**
      * Builds the ops that recreate the whole mirror on a fresh daemon: every layer with its markers,
-     * then every widget. Pending ops are not included.
+     * then every widget, then every effect. Pending ops are not included.
      *
      * @return the ops as a JSON array (possibly empty)
      */
@@ -207,6 +238,11 @@ public final class MarkerHub {
             for (WidgetEntry w : widgets.values()) {
                 JsonObject up = Json.ops("upsert_widget");
                 up.add("widget", w.json);
+                arr.add(up);
+            }
+            for (WidgetEntry e : effects.values()) {
+                JsonObject up = Json.ops("upsert_effect");
+                up.add("effect", e.json);
                 arr.add(up);
             }
             return arr;

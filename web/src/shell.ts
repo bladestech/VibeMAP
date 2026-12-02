@@ -56,6 +56,14 @@ export class Sidebar {
     this.tabs.push(tab);
   }
 
+  /** Hides a tab's rail button (and closes its panel) when it has nothing to show. */
+  setTabHidden(id: string, hidden: boolean): void {
+    const t = this.tabs.find(x => x.id === id);
+    if (!t || t.btn.hidden === hidden) return;
+    t.btn.hidden = hidden;
+    if (hidden && this.current === t) this.close();
+  }
+
   setBadge(id: string, n: number): void {
     const t = this.tabs.find(x => x.id === id);
     if (!t) return;
