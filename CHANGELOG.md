@@ -1,6 +1,14 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.0] - 2026-12-02
+
+The editor moves to its own page with a login, admins choose the widgets visitors see, and every
+icon is new. **Most people only need `VibeMAP-0.3.0.jar`**: replace the old jar in `plugins/` and
+restart. Two things to know when upgrading:
+- The editor is now at `<map address>/editor`. Run `/vibemap editor` for a login code; old editor
+  links stop working.
+- The built-in clock and weather widgets now start hidden. To keep them, log in to the editor and
+  switch them on in the Widgets panel (the toolbar button next to the layers button).
 
 ### Changed
 - **The editor moved to its own page with a login.** The public map no longer shows an Edit
@@ -8,12 +16,10 @@
   clickable link and the same code to type (`XXXX-XXXX-XXXX`). Old `#editor=` links no longer work.
 - Login codes expire after 5 minutes instead of 10, set with `web.editor-login-minutes`, and work
   once. Failed logins are rate-limited.
-
 - **Widgets are chosen in the editor.** The built-in clock and weather widgets now start hidden;
   admins turn them on in the editor's new Widgets panel, which can also hide widgets from other
   plugins. Choices are saved. `widgets.clock` and `widgets.weather` in `config.yml` now only say
   whether those widgets are offered.
-
 - **New icons.** Every icon was redrawn as one consistent set: lighter strokes, softer shapes, a
   faint two-tone fill, and clearer map symbols (castle, tower, sword, pickaxe, portal, fish and
   more). Icon names are unchanged, so plugins keep working.
