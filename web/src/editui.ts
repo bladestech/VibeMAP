@@ -147,6 +147,12 @@ export class EditorUI {
     manage.setAttribute('aria-label', 'Manage layers');
     manage.addEventListener('click', () => this.openLayerManager());
     layerWrap.appendChild(manage);
+    const widgetsBtn = el('button', 'btn et-manage');
+    widgetsBtn.innerHTML = iconSvg('widgets', 15);
+    widgetsBtn.title = 'Widgets on the map';
+    widgetsBtn.setAttribute('aria-label', 'Widgets on the map');
+    widgetsBtn.addEventListener('click', () => void this.openWidgetManager());
+    layerWrap.appendChild(widgetsBtn);
     scroll.appendChild(layerWrap);
     bar.appendChild(scroll);
 
@@ -254,6 +260,49 @@ export class EditorUI {
       { label: 'Log in', kind: 'primary', onClick: () => void submit() }
     ]);
     setTimeout(() => input.focus(), 60);
+  }
+
+  // ---------- widgets ----------
+  /** Lists every widget with a switch that shows or hides it on the public map. */
+  async openWidgetManager(): Promise<void> {
+    const body = el('div', 'modal-body layer-manager');
+    body.appendChild(el('p', 'modal-text')).textContent =
+      'Choose which widgets visitors see. Built-in widgets start hidden; widgets from other plugins start shown.';
+    const list = el('div', 'lm-list wm-list');
+    body.appendChild(list);
+    this.showModal('Widgets', 'widgets', body, [{ label: 'Done', kind: 'primary', onClick: () => this.closeModal() }]);
+    let items;
+    try { items = await this.editor.widgetList(); } catch (e) {
+      list.appendChild(el('div', 'lm-empty')).textContent = `Could not load widgets: ${(e as Error).message}`;
+      return;
+    }
+    if (!items.length) {
+      const empty = el('div', 'lm-empty');
+      empty.innerHTML = iconSvg('widgets', 20);
+      empty.appendChild(el('span')).textContent = 'No widgets yet. They appear here once the server or a plugin offers them.';
+      list.appendChild(empty);
+      return;
+    }
+    items.sort((a, b) => (a.title ?? a.id).localeCompare(b.title ?? b.id));
+    for (const w of items) {
+      const row = el('label', 'lm-row wm-row td-toggle');
+      const text = el('span', 'wm-text');
+      text.appendChild(el('span', 'td-label')).textContent = w.title || w.id;
+      text.appendChild(el('span', 'wm-owner')).textContent = w.owner === 'VibeMAP' ? 'Built in' : w.owner ? `From ${w.owner}` : 'Plugin widget';
+      row.appendChild(text);
+      const input = el('input', '', { type: 'checkbox', role: 'switch' });
+      input.checked = w.visible;
+      input.setAttribute('aria-label', `Show ${w.title || w.id} on the map`);
+      input.addEventListener('change', async () => {
+        input.disabled = true;
+        const ok = await this.editor.setWidgetVisible(w.id, input.checked);
+        if (!ok) input.checked = !input.checked;
+        input.disabled = false;
+      });
+      row.appendChild(input);
+      row.appendChild(el('i', 'td-switch')).setAttribute('aria-hidden', 'true');
+      list.appendChild(row);
+    }
   }
 
   // ---------- layer manager ----------

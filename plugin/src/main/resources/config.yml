@@ -46,9 +46,11 @@ players:
   # Players with the vibemap.hidden permission are never shown.
 
 widgets:
-  # Built-in clock widget per enabled world, anchored to the top-right corner.
+  # Built-in widgets start hidden: turn them on (and off again) in the map editor's Widgets panel,
+  # at <map address>/editor. Widgets from other plugins start shown and can be hidden there too.
+  # Offer a clock widget per enabled world (false = not offered at all).
   clock: true
-  # Built-in weather widget per enabled world, anchored to the top-right corner.
+  # Offer a weather widget per enabled world (false = not offered at all).
   weather: true
 
 ui:

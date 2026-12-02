@@ -396,3 +396,10 @@
   height: 46px;
 }
 .login-code::placeholder { letter-spacing: 0.12em; }
+
+/* Widget manager: one switch row per widget. */
+.wm-list .wm-row { justify-content: space-between; gap: 12px; margin: 0; padding: 9px 10px; min-height: 48px; cursor: pointer; position: relative; }
+.wm-list { overflow-x: hidden; }
+.wm-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.wm-text .td-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wm-owner { font: 500 11px var(--font); color: var(--text-faint); }

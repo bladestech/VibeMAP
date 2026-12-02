@@ -62,12 +62,27 @@ All bodies JSON. Limit request bodies to 4 MiB. Editor endpoints require a valid
 - `upsert_marker` / `remove_marker` / `set_markers`: target layer must be an editor layer.
 - `remove_layer`: editor layers only (cascades to children, which must also be editor layers;
   otherwise the op fails).
-- widgets and `remove_owner` are rejected.
+- widget ops and `remove_owner` are rejected: editors don't create or change widgets, they choose
+  which ones are shown (below).
 - Successful ops are applied to the shared `MarkerStore`, broadcast over SSE exactly like plugin
   ops (`markers` events), and saved to `markers.json` (debounced).
 - Each op is attributed: the daemon logs `editor <player> applied N ops` at info level.
 
 `GET api/settings` gains `"editor": true` when the editor API is available.
+
+### Widget visibility
+
+| Method | Path | Body → Response |
+|---|---|---|
+| GET  | `api/editor/widgets` | → `[{id, title, owner, visible}]`, every widget, shown or hidden |
+| POST | `api/editor/widgets` | `{id, visible}` → `{id, visible}`; 404 for an unknown widget |
+
+Built-in widgets (owner `VibeMAP`: the clock and weather) start hidden; widgets from other
+plugins start shown. Hidden widgets stay in the store and keep updating but are left out of
+`api/widgets`, `widgets` SSE events and the static export. Turning one on sends it to viewers at
+once (a `widgets` event); turning it off removes it. Choices are saved in `markers.json` and kept
+for widgets that come and go (a world unloading, a plugin reloading). The editor toolbar's
+Widgets button lists them with a switch each.
 
 ## 4. Protocol additions (plugin ⇄ daemon)
 

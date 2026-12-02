@@ -239,6 +239,30 @@ pub struct MarkerStore {
     widgets: BTreeMap<Id, Widget>,
     #[serde(default)]
     effects: BTreeMap<Id, Effect>,
+    /// Shown/hidden choices made in the editor, by widget id. Widgets without a choice use
+    /// [`default_visible`]. Kept for ids that are gone, so a widget keeps its setting when its
+    /// plugin or world comes back.
+    #[serde(default)]
+    widget_shown: BTreeMap<Id, bool>,
+}
+
+/// Owner of the plugin's built-in widgets (clock, weather).
+pub const BUILTIN_WIDGET_OWNER: &str = "VibeMAP";
+
+/// Whether a widget is on the public map before an admin chooses: built-in widgets start hidden
+/// (turned on in the editor), widgets from other plugins start shown.
+#[inline]
+pub fn default_visible(w: &Widget) -> bool {
+    w.owner.as_deref() != Some(BUILTIN_WIDGET_OWNER)
+}
+
+/// A widget as the editor lists it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WidgetInfo {
+    pub id: Id,
+    pub title: Option<String>,
+    pub owner: Option<String>,
+    pub visible: bool,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq)]
@@ -508,7 +532,10 @@ impl MarkerStore {
             MarkerOp::SetMarkers { layer, markers } => self.set_markers(layer, markers, out),
             MarkerOp::UpsertWidget { widget } => {
                 check_widget(&widget)?;
-                out.push((None, MarkerOp::UpsertWidget { widget: widget.clone() }));
+                // Hidden widgets are stored (the editor can show them later) but never sent out.
+                if self.widget_visible(&widget) {
+                    out.push((None, MarkerOp::UpsertWidget { widget: widget.clone() }));
+                }
                 self.widgets.insert(widget.id.clone(), widget);
                 Ok(())
             }
@@ -882,8 +909,44 @@ impl MarkerStore {
         self.effects.values()
     }
 
+    /// Every widget, shown or hidden.
     pub fn widgets(&self) -> Vec<Widget> {
         self.widgets.values().cloned().collect()
+    }
+
+    /// The widgets on the public map (hidden ones left out).
+    pub fn public_widgets(&self) -> Vec<Widget> {
+        self.widgets.values().filter(|w| self.widget_visible(w)).cloned().collect()
+    }
+
+    #[inline]
+    fn widget_visible(&self, w: &Widget) -> bool {
+        self.widget_shown.get(&w.id).copied().unwrap_or_else(|| default_visible(w))
+    }
+
+    /// Every widget with whether it is shown, for the editor.
+    pub fn widget_infos(&self) -> Vec<WidgetInfo> {
+        self.widgets
+            .values()
+            .map(|w| WidgetInfo { id: w.id.clone(), title: w.title.clone(), owner: w.owner.clone(), visible: self.widget_visible(w) })
+            .collect()
+    }
+
+    /// Shows or hides a widget on the public map (an editor choice that sticks). Returns the
+    /// delta that adds or removes it for viewers, `Ok(None)` when nothing changed for them, or an
+    /// error for an unknown widget.
+    pub fn set_widget_visible(&mut self, id: &str, visible: bool) -> Result<Option<Delta>, MarkerError> {
+        let Some(widget) = self.widgets.get(id) else {
+            return Err(invalid(format!("unknown widget {id}")));
+        };
+        let was = self.widget_visible(widget);
+        let op = match (was, visible) {
+            (false, true) => Some(MarkerOp::UpsertWidget { widget: widget.clone() }),
+            (true, false) => Some(MarkerOp::RemoveWidget { id: id.into() }),
+            _ => None,
+        };
+        self.widget_shown.insert(id.into(), visible);
+        Ok(op.and_then(|op| self.finish(vec![(None, op)]).into_iter().next()))
     }
 
     /// Loads a store; a missing file yields an empty store.
@@ -1902,6 +1965,59 @@ mod tests {
         assert!(deltas.is_empty());
         assert_eq!(errors.iter().map(|(i, _)| *i).collect::<Vec<_>>(), [0, 1, 2, 3, 4]);
         assert_eq!(json_of(&s), before);
+    }
+
+    #[test]
+    fn builtin_widgets_start_hidden_and_editor_can_show_them() {
+        let mut s = MarkerStore::new();
+        let mut clock = widget("vibemap-clock-world");
+        clock.owner = Some(BUILTIN_WIDGET_OWNER.into());
+        let mut addon = widget("shop");
+        addon.owner = Some("ShopPlugin".into());
+
+        // The built-in widget is stored but not sent to viewers; the addon's is.
+        let (d, e) = s.apply(vec![MarkerOp::UpsertWidget { widget: clock.clone() }]);
+        assert!(e.is_empty() && d.is_empty(), "hidden widget must not produce a delta");
+        let _ = accepted(&mut s, MarkerOp::UpsertWidget { widget: addon.clone() });
+        let ids = |v: Vec<Widget>| v.into_iter().map(|w| w.id).collect::<Vec<_>>();
+        assert_eq!(ids(s.public_widgets()), vec!["shop"]);
+        assert_eq!(s.widgets().len(), 2);
+        let infos = s.widget_infos();
+        assert_eq!(infos.iter().find(|i| i.id == "vibemap-clock-world").map(|i| i.visible), Some(false));
+
+        // Showing it adds it for viewers, and later updates flow again.
+        let d = s.set_widget_visible("vibemap-clock-world", true).unwrap().expect("delta");
+        assert_eq!(d.ops, vec![MarkerOp::UpsertWidget { widget: clock.clone() }]);
+        assert!(!accepted(&mut s, MarkerOp::UpsertWidget { widget: clock.clone() }).is_empty());
+        assert_eq!(s.set_widget_visible("vibemap-clock-world", true).unwrap(), None, "no change");
+
+        // Hiding an addon widget removes it and keeps its later updates private.
+        let d = s.set_widget_visible("shop", false).unwrap().expect("delta");
+        assert_eq!(d.ops, vec![MarkerOp::RemoveWidget { id: "shop".into() }]);
+        let (d, _) = s.apply(vec![MarkerOp::UpsertWidget { widget: addon }]);
+        assert!(d.is_empty());
+        assert_eq!(ids(s.public_widgets()), vec!["vibemap-clock-world"]);
+
+        assert!(s.set_widget_visible("nope", true).is_err());
+    }
+
+    #[test]
+    fn widget_choices_survive_save_load_and_widget_removal() {
+        let dir = std::env::temp_dir().join(format!("vibemap-markers-vis-{}", std::process::id()));
+        let path = dir.join("markers.json");
+        let mut s = MarkerStore::new();
+        let mut clock = widget("c");
+        clock.owner = Some(BUILTIN_WIDGET_OWNER.into());
+        let _ = s.apply(vec![MarkerOp::UpsertWidget { widget: clock.clone() }]);
+        s.set_widget_visible("c", true).unwrap();
+        // The widget goes away (world unloaded) and comes back: still shown.
+        let _ = s.apply(vec![MarkerOp::RemoveWidget { id: "c".into() }]);
+        s.save(&path).unwrap();
+        let mut loaded = MarkerStore::load(&path).unwrap();
+        let (d, _) = loaded.apply(vec![MarkerOp::UpsertWidget { widget: clock }]);
+        assert_eq!(d.len(), 1);
+        assert_eq!(loaded.public_widgets().len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

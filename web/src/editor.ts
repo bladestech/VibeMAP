@@ -1,7 +1,7 @@
 import type { Camera } from './camera';
 import type { MarkerOverlay } from './overlay';
 import type { EditorApi } from './api';
-import type { Layer, Marker, MarkerOp, Pos, Style, EditorOpsResult } from './types';
+import type { Layer, Marker, MarkerOp, Pos, Style, EditorOpsResult, EditorWidget } from './types';
 import { clamp, uid, cssVar, parseColor, rgba } from './util';
 import {
   findSnap, shapeArea, shapePerimeter, shapeCentroid, markerVertices, snapTargets,
@@ -110,6 +110,26 @@ export class EditorController {
   get canUndo(): boolean { return this.undoStack.length > 0; }
   get canRedo(): boolean { return this.redoStack.length > 0; }
   get drawing(): boolean { return this.draft !== null; }
+
+  /** Every widget with whether it is on the public map. */
+  async widgetList(): Promise<EditorWidget[]> {
+    const api = this.host.editorApi();
+    if (!api || !this.session) return [];
+    return api.widgets(this.session.token);
+  }
+
+  /** Shows or hides a widget on the public map. */
+  async setWidgetVisible(id: string, visible: boolean): Promise<boolean> {
+    const api = this.host.editorApi();
+    if (!api || !this.session) return false;
+    try {
+      await api.setWidgetVisible(this.session.token, id, visible);
+      return true;
+    } catch (e) {
+      toast(`Could not change the widget: ${(e as Error).message}`, 'x');
+      return false;
+    }
+  }
 
   /** Why the last login failed, for the login dialog. */
   lastError: string | null = null;

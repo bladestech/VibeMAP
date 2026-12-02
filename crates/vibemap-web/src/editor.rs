@@ -482,6 +482,42 @@ pub(crate) async fn logout_handler(State(ctx): State<Ctx>, headers: HeaderMap) -
     StatusCode::NO_CONTENT
 }
 
+#[derive(Deserialize)]
+pub(crate) struct VisibilityBody {
+    id: String,
+    visible: bool,
+}
+
+/// `GET api/editor/widgets` → `[{id, title, owner, visible}]`: every widget, shown or hidden.
+pub(crate) async fn widgets_handler(State(ctx): State<Ctx>, headers: HeaderMap) -> Response {
+    if session_of(&ctx, &headers).is_none() {
+        return not_logged_in();
+    }
+    Json(ctx.app.markers.read().widget_infos()).into_response()
+}
+
+/// `POST api/editor/widgets {id, visible}` → `{id, visible}`. Shows or hides a widget on the
+/// public map; the choice is saved with the markers.
+pub(crate) async fn widget_visibility_handler(
+    State(ctx): State<Ctx>,
+    headers: HeaderMap,
+    Json(body): Json<VisibilityBody>,
+) -> Response {
+    let Some(session) = session_of(&ctx, &headers) else { return not_logged_in() };
+    let result = ctx.app.markers.write().set_widget_visible(&body.id, body.visible);
+    match result {
+        Ok(delta) => {
+            if let Some(delta) = delta {
+                ctx.app.publish(LiveEvent::Widgets(delta));
+            }
+            ctx.app.mark_markers_dirty();
+            tracing::info!("editor {} {} widget {}", session.player, if body.visible { "showed" } else { "hid" }, body.id);
+            Json(json!({ "id": body.id, "visible": body.visible })).into_response()
+        }
+        Err(e) => error_reply(StatusCode::NOT_FOUND, &e.to_string()),
+    }
+}
+
 /// `POST api/editor/ops {ops}` → `{rev, errors: [{index, message}]}`.
 pub(crate) async fn ops_handler(State(ctx): State<Ctx>, headers: HeaderMap, Json(body): Json<OpsBody>) -> Response {
     let Some(session) = session_of(&ctx, &headers) else { return not_logged_in() };

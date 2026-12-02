@@ -5,7 +5,7 @@ import type { Backend, EditorApi } from './api';
 import type { TileImage } from './renderer';
 import type {
   Settings, WorldMarkers, Widget, LiveHandlers, Marker, Layer, Player, Pos, RichText, WeatherState, MarkerOp,
-  EditorLogin, EditorMe, EditorOpsResult, EditorOpError, Effect, FieldEffect
+  EditorLogin, EditorMe, EditorOpsResult, EditorOpError, EditorWidget, Effect, FieldEffect
 } from './types';
 import { mulberry32, hashString } from './util';
 import { isLand, worldSeed, heightAt, moistureAt } from './noise';
@@ -429,12 +429,12 @@ export function createMockBackend(): Backend {
   let weather: WeatherState = 'clear';
   const widgets: Widget[] = [
     {
-      id: 'clock', title: 'Overworld time', closable: true,
+      id: 'clock', title: 'Overworld time', closable: true, owner: 'VibeMAP',
       anchor: { type: 'screen', corner: 'top_right', offset: [0, 0] },
       components: [{ type: 'clock', world: 'world', ticks, ticking: true }]
     },
     {
-      id: 'weather', title: 'Weather', closable: true,
+      id: 'weather', title: 'Weather', closable: true, owner: 'VibeMAP',
       anchor: { type: 'screen', corner: 'top_right', offset: [0, 0] },
       components: [{ type: 'weather', world: 'world', state: weather }]
     },
@@ -514,8 +514,11 @@ export function createMockBackend(): Backend {
     }
   }
 
+  /** Widgets hidden in the editor (the demo starts with everything shown). */
+  const hiddenWidgets = new Set<string>();
   function widgetDelta(ops: MarkerOp[]): void {
-    handlers.widgets?.({ rev: Date.now(), world: null, ops });
+    ops = ops.filter(op => op.op !== 'upsert_widget' || !hiddenWidgets.has(op.widget.id));
+    if (ops.length) handlers.widgets?.({ rev: Date.now(), world: null, ops });
   }
 
   function start(): void {
@@ -718,6 +721,18 @@ export function createMockBackend(): Backend {
     ops(session: string, ops: MarkerOp[]): Promise<EditorOpsResult> {
       if (!sessions.has(session)) return Promise.reject(new Error('401'));
       return Promise.resolve(applyEditorOps(ops));
+    },
+    widgets(session: string): Promise<EditorWidget[]> {
+      if (!sessions.has(session)) return Promise.reject(new Error('401'));
+      return Promise.resolve(widgets.map(w => ({ id: w.id, title: w.title, owner: w.owner, visible: !hiddenWidgets.has(w.id) })));
+    },
+    setWidgetVisible(session: string, id: string, visible: boolean): Promise<void> {
+      if (!sessions.has(session)) return Promise.reject(new Error('401'));
+      const w = widgets.find(x => x.id === id);
+      if (!w) return Promise.reject(new Error(`unknown widget ${id}`));
+      if (visible) { hiddenWidgets.delete(id); widgetDelta([{ op: 'upsert_widget', widget: { ...w } }]); }
+      else { hiddenWidgets.add(id); widgetDelta([{ op: 'remove_widget', id }]); }
+      return Promise.resolve();
     }
   };
 
@@ -726,7 +741,7 @@ export function createMockBackend(): Backend {
     settings: SETTINGS,
     editor: editorApi,
     markers: world => Promise.resolve(worldData[world] ?? { layers: [], markers: [] }),
-    widgets: () => Promise.resolve(widgets.map(w => ({ ...w }))),
+    widgets: () => Promise.resolve(widgets.filter(w => !hiddenWidgets.has(w.id)).map(w => ({ ...w }))),
     subscribe(h) {
       handlers = h;
       h.status?.('mock');

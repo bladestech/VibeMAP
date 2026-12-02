@@ -173,6 +173,7 @@ fn app(state: Arc<AppState>, stop: Arc<watch::Sender<bool>>, cors_any: bool) -> 
         .route("/api/editor/me", get(editor::me_handler))
         .route("/api/editor/logout", post(editor::logout_handler))
         .route("/api/editor/ops", post(editor::ops_handler))
+        .route("/api/editor/widgets", get(editor::widgets_handler).post(editor::widget_visibility_handler))
         .route("/tiles/{world}/{lod}/{file}", get(tile_handler))
         .route("/branding/{file}", get(branding_handler))
         .fallback(ui_handler)
@@ -234,7 +235,7 @@ async fn markers_handler(State(ctx): State<Ctx>, Path(world): Path<String>) -> J
 }
 
 async fn widgets_handler(State(ctx): State<Ctx>) -> Json<Vec<vibemap_markers::Widget>> {
-    Json(ctx.app.markers.read().widgets())
+    Json(ctx.app.markers.read().public_widgets())
 }
 
 async fn players_handler(State(ctx): State<Ctx>) -> Json<Vec<Player>> {

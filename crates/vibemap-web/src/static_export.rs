@@ -26,7 +26,7 @@ pub fn write_all(state: &AppState) -> io::Result<()> {
         write_json_atomic(&out.join("markers").join(format!("{}.json", world.name)), &snapshot)?;
     }
 
-    let widgets = state.markers.read().widgets();
+    let widgets = state.markers.read().public_widgets();
     write_json_atomic(&out.join("widgets.json"), &widgets)?;
     write_players(state)
 }

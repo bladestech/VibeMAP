@@ -9,6 +9,11 @@
 - Login codes expire after 5 minutes instead of 10, set with `web.editor-login-minutes`, and work
   once. Failed logins are rate-limited.
 
+- **Widgets are chosen in the editor.** The built-in clock and weather widgets now start hidden;
+  admins turn them on in the editor's new Widgets panel, which can also hide widgets from other
+  plugins. Choices are saved. `widgets.clock` and `widgets.weather` in `config.yml` now only say
+  whether those widgets are offered.
+
 ### Added
 - `/vibemap editor [name]` works from the server console: it prints a code and the page to enter
   it on, and edits are credited to `name` (`Console` by default).

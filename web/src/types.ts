@@ -198,6 +198,8 @@ export interface EditorLogin { session: string; player: string; expires_at: numb
 export interface EditorMe { player: string; expires_at: number }
 export interface EditorOpError { index: number; message: string }
 export interface EditorOpsResult { rev: number; errors: EditorOpError[] }
+/** A widget as the editor lists it: shown on the public map or hidden. */
+export interface EditorWidget { id: string; title?: string | null; owner?: string | null; visible: boolean }
 
 // ---------- personal waypoints (localStorage) ----------
 export interface Waypoint {

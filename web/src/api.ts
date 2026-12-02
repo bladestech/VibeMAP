@@ -1,6 +1,6 @@
 import type {
   Settings, WorldMarkers, Widget, LiveHandlers, Delta, Player, TilesEvent, ConnectionStatus,
-  MarkerOp, EditorLogin, EditorMe, EditorOpsResult
+  MarkerOp, EditorLogin, EditorMe, EditorOpsResult, EditorWidget
 } from './types';
 import type { TileImage } from './renderer';
 
@@ -9,6 +9,10 @@ export interface EditorApi {
   me(session: string): Promise<EditorMe>;
   logout(session: string): Promise<void>;
   ops(session: string, ops: MarkerOp[]): Promise<EditorOpsResult>;
+  /** Every widget, shown or hidden. */
+  widgets(session: string): Promise<EditorWidget[]>;
+  /** Shows or hides a widget on the public map. */
+  setWidgetVisible(session: string, id: string, visible: boolean): Promise<void>;
 }
 
 export interface Backend {
@@ -60,6 +64,12 @@ class HttpEditorApi implements EditorApi {
   logout(session: string): Promise<void> { return postJson<void>('api/editor/logout', {}, session); }
   ops(session: string, ops: MarkerOp[]): Promise<EditorOpsResult> {
     return postJson<EditorOpsResult>('api/editor/ops', { ops }, session);
+  }
+  widgets(session: string): Promise<EditorWidget[]> {
+    return fetchJsonAuth<EditorWidget[]>('api/editor/widgets', session);
+  }
+  async setWidgetVisible(session: string, id: string, visible: boolean): Promise<void> {
+    await postJson<unknown>('api/editor/widgets', { id, visible }, session);
   }
 }
 

@@ -836,6 +836,52 @@ async fn editor_deltas_reach_live_feed() {
     assert!(seen.contains("\"owner\":\"editor\""), "editor ownership not broadcast: {seen}");
 }
 
+#[tokio::test]
+async fn editor_shows_and_hides_widgets() {
+    let dir = TempDir::new("ed-widgets");
+    let state = state_with_tiles(&dir);
+    {
+        let mut clock: vibemap_markers::Widget = serde_json::from_value(serde_json::json!({
+            "id": "vibemap-clock-world", "title": "Time", "owner": "VibeMAP",
+            "anchor": { "type": "screen", "corner": "top_right", "offset": [0, 0] }, "components": []
+        }))
+        .unwrap();
+        let _ = state.markers.write().apply(vec![vibemap_markers::MarkerOp::UpsertWidget { widget: clock.clone() }]);
+        clock.id = "shop".into();
+        clock.owner = Some("Shop".into());
+        let _ = state.markers.write().apply(vec![vibemap_markers::MarkerOp::UpsertWidget { widget: clock }]);
+    }
+    let addr = spawn(router(state.clone())).await;
+    let public = |r: Resp| serde_json::from_slice::<serde_json::Value>(&r.body).unwrap();
+
+    // Viewers see only the addon's widget; the built-in one starts hidden.
+    let w = public(get(addr, "/api/widgets", &[]).await);
+    assert_eq!(w.as_array().unwrap().len(), 1);
+    assert_eq!(w[0]["id"], "shop");
+
+    // The editor list needs a session and shows both.
+    assert_eq!(get(addr, "/api/editor/widgets", &[]).await.status, 401);
+    let body = serde_json::json!({ "id": "vibemap-clock-world", "visible": true });
+    assert_eq!(post_json(addr, "/api/editor/widgets", &[], &body).await.status, 401);
+    let token = state.editor.issue_token("Alex", editor::now_secs());
+    let session = login_http(addr, &token).await;
+    let auth = [("Authorization", bearer(&session))];
+    let auth: Vec<(&str, &str)> = auth.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let list = public(get(addr, "/api/editor/widgets", &auth).await);
+    assert_eq!(list.as_array().unwrap().len(), 2);
+
+    // Showing the clock puts it on the public map; unknown ids are 404.
+    let mut live = Conn::open(addr, "/api/live", &[]).await;
+    read_sse_until(&mut live, "event: players").await;
+    let r = post_json(addr, "/api/editor/widgets", &auth, &body).await;
+    assert_eq!(r.status, 200);
+    let seen = read_sse_until(&mut live, "event: widgets").await;
+    assert!(seen.contains("vibemap-clock-world"), "{seen}");
+    assert_eq!(public(get(addr, "/api/widgets", &[]).await).as_array().unwrap().len(), 2);
+    let missing = serde_json::json!({ "id": "nope", "visible": true });
+    assert_eq!(post_json(addr, "/api/editor/widgets", &auth, &missing).await.status, 404);
+}
+
 /// Calls the router in-process. A socket is not used here: when the server refuses a too-large body
 /// it closes the connection with unread bytes, which Windows reports as a reset before the client
 /// can read the 413.

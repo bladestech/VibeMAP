@@ -96,7 +96,8 @@ waypoints and share links to any view.
 
 **🧩 A module API**<br>
 Other plugins draw layers with nested categories, markers, areas, lines and circles, plus live
-widgets such as a clock, weather or custom panels.
+widgets such as a clock, weather or custom panels. Admins choose which widgets visitors see in
+the editor; the built-in clock and weather start hidden.
 
 </td>
 <td valign="top">

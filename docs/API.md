@@ -283,6 +283,10 @@ Update a widget by calling `update()` again with the same id (for example every 
 from a repeating task). Viewers can collapse widgets, and close them unless `closable(false)`.
 On phones, widgets start collapsed to a one-line chip.
 
+Your widgets are shown by default. Server admins can hide any widget, yours included, in the map
+editor's Widgets panel; a hidden widget keeps accepting updates and reappears as it is when shown
+again. You don't need to handle this.
+
 ## Particle effects
 
 Moving particles: **fields** (particles flow across an area along directions you supply),
