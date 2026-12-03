@@ -1,0 +1,266 @@
+/* ============================================================
+   Reduced-HUD embed mode (`?embed` / `?embed=1`)
+   Built for website/wiki iframes: Lite flat carbon by default,
+   one slim top bar (World, Layers popover, 2D/3D) + compact
+   bottom-right zoombar (and a small 3D north compass).
+   ============================================================ */
+
+.nav-layers { display: none; }
+.embed-layers-pop[hidden] { display: none; }
+.embed-compass { display: none; }
+
+:root.embed {
+  --navbar-h: 40px;
+}
+
+/* ---------- hide full-app chrome ---------- */
+:root.embed .navbar .brand,
+:root.embed .navbar .nav-sep,
+:root.embed .navbar .conn,
+:root.embed .navbar .nav-search,
+:root.embed .navbar .nav-relief,
+:root.embed .navbar .nav-measure,
+:root.embed .navbar .nav-copy,
+:root.embed .navbar .nav-settings,
+:root.embed .navbar .editor-enter,
+:root.embed .navbar .nav-spacer,
+:root.embed .rail,
+:root.embed .sidebar-dock,
+:root.embed .hud,
+:root.embed .minimap,
+:root.embed .terrain-dock,
+:root.embed .popover.settings-menu,
+:root.embed .splash {
+  display: none;
+}
+
+/* Corner HUD widgets are hidden by default in embeds (world-anchored widgets stay).
+   Pass `?widgets=1` to opt corner widgets back in. */
+:root.embed:not(.embed-widgets) .widget-corner {
+  display: none;
+}
+
+/* ---------- slim top bar ---------- */
+:root.embed .navbar {
+  top: 8px;
+  left: 8px;
+  right: 8px;
+  height: 40px;
+  padding: 0 5px;
+  gap: 6px;
+  border-radius: 11px;
+}
+
+:root.embed .world-select[hidden] {
+  display: none;
+}
+:root.embed .world-btn {
+  height: 28px;
+  max-width: 180px;
+  padding: 0 9px;
+  gap: 6px;
+  border-radius: 7px;
+  font-size: 12px;
+}
+:root.embed .world-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:root.embed .world-menu {
+  top: calc(100% + 6px);
+  min-width: 196px;
+  border-radius: 11px;
+}
+
+:root.embed .nav-layers {
+  display: inline-flex;
+  height: 28px;
+  min-width: 28px;
+  padding: 0 9px;
+  gap: 6px;
+  border-radius: 7px;
+  border: 1px solid var(--border);
+  background: var(--surface-raised, var(--hover));
+  color: var(--text);
+  font: 600 12px var(--font);
+}
+:root.embed .nav-layers .icon {
+  color: var(--text-dim);
+}
+:root.embed .nav-layers:hover {
+  border-color: var(--border-strong);
+  background: var(--hover);
+  color: var(--text);
+  transform: none;
+}
+:root.embed[data-style='lite'] .nav-layers:hover {
+  border-color: var(--grass);
+}
+:root.embed .nav-layers[aria-expanded='true'] {
+  background: var(--active);
+  color: var(--grass);
+  border-color: var(--border-strong);
+}
+:root.embed .nav-layers[aria-expanded='true'] .icon {
+  color: var(--grass);
+}
+
+:root.embed .nav-view {
+  margin-left: auto;
+}
+:root.embed .view-seg {
+  height: 28px;
+  padding: 2px;
+  border-radius: 8px;
+}
+:root.embed .view-seg-thumb {
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  width: calc(50% - 2px);
+  border-radius: 6px;
+}
+:root.embed .nav-view .view-seg .view-seg-btn {
+  height: 22px;
+  min-width: 34px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 11.5px;
+}
+
+/* ---------- compact floating layers popover ---------- */
+:root.embed .embed-layers-pop {
+  position: absolute;
+  z-index: 58;
+  top: 54px;
+  left: 8px;
+  width: min(296px, calc(100vw - 16px));
+  max-height: min(440px, calc(100% - 66px));
+  display: flex;
+  flex-direction: column;
+}
+:root.embed .embed-layers-pop[hidden] {
+  display: none;
+}
+:root.embed .embed-layers-pop > .panel {
+  position: relative;
+  inset: auto;
+  width: 100%;
+  max-height: 100%;
+  border-radius: 11px;
+  transform-origin: top left;
+  animation: pop-in 0.24s var(--spring) both;
+}
+:root.embed .embed-layers-pop > .panel.closing {
+  animation: pop-out 0.14s ease-in both;
+}
+:root.embed[data-style='lite'] .embed-layers-pop > .panel {
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 2px var(--bg0);
+}
+:root.embed .embed-layers-pop .panel-head {
+  padding: 9px 8px 9px 10px;
+  gap: 8px;
+}
+:root.embed .embed-layers-pop .panel-icon {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+}
+:root.embed .embed-layers-pop .panel-title {
+  font-size: 13px;
+}
+:root.embed .embed-layers-pop .panel-actions .btn {
+  width: 28px;
+  height: 28px;
+}
+:root.embed .embed-layers-pop .filter {
+  margin: 8px 10px 4px;
+}
+:root.embed .embed-layers-pop .filter-input {
+  height: 30px;
+  font-size: 12px;
+}
+:root.embed .embed-layers-pop .filter-clear {
+  width: 20px;
+  height: 20px;
+}
+:root.embed .embed-layers-pop .tree-row {
+  min-height: 30px;
+}
+:root.embed .embed-layers-pop .twisty {
+  width: 20px;
+  height: 20px;
+}
+:root.embed .embed-layers-pop .tree .tree {
+  margin-left: 15px;
+}
+
+/* ---------- compact zoombar + 3D compass ---------- */
+:root.embed .zoombar {
+  right: 8px;
+  bottom: 8px;
+  padding: 3px;
+  gap: 2px;
+  border-radius: 10px;
+}
+:root.embed .zoombar .btn {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  border-radius: 7px;
+}
+:root.embed .zoombar-sep {
+  margin: 2px 5px;
+}
+
+:root.embed .mode-3d .embed-compass {
+  display: grid;
+}
+:root.embed .embed-compass {
+  position: absolute;
+  right: 8px;
+  bottom: 128px;
+  z-index: 30;
+  width: 40px;
+  height: 40px;
+  padding: 3px;
+  border-radius: 10px;
+  place-items: center;
+  cursor: pointer;
+  line-height: 0;
+  animation: rise-in 0.3s var(--spring) both;
+}
+:root.embed .embed-compass:hover {
+  border-color: var(--border-strong);
+}
+:root.embed[data-style='lite'] .embed-compass:hover {
+  border-color: var(--grass);
+}
+:root.embed .embed-compass:active {
+  transform: scale(0.94);
+}
+:root.embed .embed-compass:focus-visible {
+  outline: 2px solid var(--grass);
+  outline-offset: 2px;
+}
+
+/* ---------- toasts & popups clearance ---------- */
+:root.embed .toast-root {
+  top: 56px;
+}
+
+/* ---------- narrow iframes ---------- */
+@media (max-width: 420px) {
+  :root.embed .embed-layers-label {
+    display: none;
+  }
+  :root.embed .nav-layers {
+    padding: 0 7px;
+  }
+  :root.embed .world-btn {
+    max-width: 120px;
+  }
+}

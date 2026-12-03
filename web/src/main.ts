@@ -5,12 +5,12 @@ import type { Settings, WorldInfo, Marker, Layer, Player, Delta, MarkerOp, Pos, 
 import { Camera } from './camera';
 import { TileRenderer } from './renderer';
 import { MarkerOverlay, type OverlayPalette } from './overlay';
-import { Input, type GestureInterceptor } from './input';
+import { Input, type GestureInterceptor, type WheelMode } from './input';
 import { LayerPanel, PlayerPanel } from './panels';
 import { WidgetHost } from './widgets';
 import { PlayerMarkers } from './players';
 import { Popup, Tooltip } from './popup';
-import { Theme, toast, initToasts } from './ui';
+import { Theme, type ThemeStyle, toast, initToasts } from './ui';
 import { el, clamp, cssVar, formatInt } from './util';
 import { iconSvg } from './icons';
 import { shapeCentroid } from './geometry';
@@ -29,6 +29,19 @@ import { EffectsPanel } from './effectspanel';
 import { readBranding, applyBranding } from './branding';
 
 const app = document.getElementById('app')!;
+
+// ---------- query options (?embed, ?style=default|lite, ?scroll=ctrl|off, ?widgets=1) ----------
+const urlQuery = new URLSearchParams(location.search);
+const EMBED = urlQuery.has('embed') && urlQuery.get('embed') !== '0' && urlQuery.get('embed') !== 'false';
+const EMBED_WIDGETS = urlQuery.get('widgets') === '1' || urlQuery.get('widgets') === 'true';
+const styleParam = urlQuery.get('style');
+const STYLE_OVERRIDE: ThemeStyle | undefined =
+  styleParam === 'lite' || styleParam === 'default' ? styleParam : (EMBED ? 'lite' : undefined);
+const scrollParam = urlQuery.get('scroll');
+const WHEEL_MODE: WheelMode =
+  scrollParam === 'ctrl' ? 'ctrl' : (scrollParam === 'off' || scrollParam === '0' ? 'off' : 'normal');
+if (EMBED) document.documentElement.classList.add('embed');
+if (EMBED && EMBED_WIDGETS) document.documentElement.classList.add('embed-widgets');
 
 // ---------- DOM skeleton ----------
 const map = el('div', 'map');
@@ -65,6 +78,9 @@ navbar.innerHTML = `
     </button>
     <div class="world-menu glass" role="listbox" aria-label="Worlds" hidden></div>
   </div>
+  <button class="btn nav-layers" type="button" aria-haspopup="dialog" aria-expanded="false" aria-label="Map layers" title="Layers">
+    ${iconSvg('layers', 15)}<span class="embed-layers-label">Layers</span>
+  </button>
   <div class="conn" title="Connection status"><span class="conn-dot"></span><span class="conn-text">…</span></div>
   <div class="nav-spacer"></div>
   <button class="nav-search" aria-label="Search places, players and coordinates (Ctrl+K)">
@@ -83,7 +99,7 @@ app.appendChild(navbar);
 
 const hud = el('div', 'hud glass');
 hud.innerHTML = `
-  <div class="hud-coords"><span><span class="ax">X</span> <b class="cx">0</b></span><span><span class="ax">Z</span> <b class="cz">0</b></span></div>
+  <button class="hud-coords" type="button" title="Click to copy coordinates" aria-label="Copy coordinates"><span><span class="ax">X</span> <b class="cx">0</b></span><span><span class="ax">Z</span> <b class="cz">0</b></span></button>
   <span class="hud-zoom">×1.00</span>
   <div class="scalebar"><div class="scalebar-line" style="width:80px"></div><span class="scalebar-text">80 blocks</span></div>
   <div class="hud-convert" hidden></div>
@@ -98,6 +114,27 @@ zoombar.innerHTML = `
   <button class="btn zoom-home" aria-label="Go to spawn">${iconSvg('home', 16)}</button>
 `;
 app.appendChild(zoombar);
+
+let embedCompassNeedle: SVGGElement | null = null;
+let lastEmbedNeedle = '';
+if (EMBED) {
+  const compass = el('button', 'embed-compass glass', {
+    type: 'button', 'aria-label': 'Reset view to north', title: 'Reset north'
+  });
+  compass.innerHTML = `
+    <svg viewBox="0 0 40 40" width="32" height="32" aria-hidden="true">
+      <circle class="tdc-face" cx="20" cy="20" r="18.5"/>
+      <g class="td-needle">
+        <path class="tdc-ticks" d="M20 3.5v3M36.5 20h-3M20 36.5v-3M3.5 20h3"/>
+        <path class="tdc-n" d="M20 9 23.2 20H16.8Z"/>
+        <path class="tdc-s" d="M20 31 23.2 20H16.8Z"/>
+      </g>
+      <circle class="tdc-hub" cx="20" cy="20" r="1.8"/>
+    </svg>`;
+  compass.addEventListener('click', () => cam.resetNorth());
+  embedCompassNeedle = compass.querySelector('.td-needle') as unknown as SVGGElement;
+  app.appendChild(compass);
+}
 
 const toastRoot = el('div', 'toast-root');
 app.appendChild(toastRoot);
@@ -116,7 +153,7 @@ app.appendChild(splash);
 
 // ---------- state ----------
 const cam = new Camera();
-const theme = new Theme();
+const theme = new Theme({ overrideStyle: STYLE_OVERRIDE });
 let backend: Backend | null = null;
 let settings: Settings | null = null;
 let world = '';
@@ -159,9 +196,8 @@ renderer.attachHeights(heights);
 cam.heightFn = (x, z) => heights.sample(world, x, z);
 
 // ---------- ?debug overlay ----------
-const debugQuery = new URLSearchParams(location.search);
-renderer.debugTint = debugQuery.get('debug') === 'tiles';
-const debugHud = debugQuery.has('debug') ? el('div', 'debug-hud glass') : null;
+renderer.debugTint = urlQuery.get('debug') === 'tiles';
+const debugHud = urlQuery.has('debug') ? el('div', 'debug-hud glass') : null;
 if (debugHud) {
   debugHud.innerHTML = `
     <div class="dbg-row"><span class="dbg-k">tiles</span><span class="dbg-v" data-d="tiles"></span></div>
@@ -278,6 +314,7 @@ const search = new SearchPalette({
     sidebar.open('layers');
   }
 }, app);
+search.enabled = !EMBED;
 
 overlay.extraDraw = (ctx, c) => {
   if (!c.mode3d) editor.drawExtra(ctx, c);
@@ -395,7 +432,7 @@ async function copyLink(): Promise<void> {
 // ---------- sidebar & settings ----------
 
 const sidebar = new Sidebar(app);
-sidebar.addTab('layers', 'layers', 'Layers', layerPanel);
+if (!EMBED) sidebar.addTab('layers', 'layers', 'Layers', layerPanel);
 sidebar.addTab('players', 'users', 'Players', playerPanel);
 sidebar.addTab('waypoints', 'waypoint', 'Waypoints', waypoints);
 const effectsPanel = new EffectsPanel(particles);
@@ -408,6 +445,46 @@ particles.onListChange = () => {
 sidebar.onChange = id => { if (id === 'waypoints') syncWaypointBadge(); };
 waypoints.onListChange = syncWaypointBadge;
 
+// Embed mode: compact floating Layers popover anchored below the slim navbar.
+const embedLayersBtn = navbar.querySelector('.nav-layers') as HTMLButtonElement;
+let embedLayersPop: HTMLElement | null = null;
+let embedLayersOpen = false;
+function closeEmbedLayers(): void {
+  if (!embedLayersPop || !embedLayersOpen) return;
+  embedLayersOpen = false;
+  embedLayersBtn.setAttribute('aria-expanded', 'false');
+  layerPanel.root.classList.add('closing');
+  setTimeout(() => {
+    if (!embedLayersOpen && embedLayersPop) {
+      embedLayersPop.hidden = true;
+      layerPanel.root.classList.remove('closing');
+    }
+  }, 145);
+}
+function openEmbedLayers(): void {
+  if (!embedLayersPop) return;
+  closeWorldMenu();
+  embedLayersOpen = true;
+  embedLayersPop.hidden = false;
+  layerPanel.root.classList.remove('closing');
+  embedLayersBtn.setAttribute('aria-expanded', 'true');
+}
+if (EMBED) {
+  embedLayersPop = el('div', 'embed-layers-pop');
+  embedLayersPop.hidden = true;
+  embedLayersPop.appendChild(layerPanel.root);
+  app.appendChild(embedLayersPop);
+  layerPanel.onClose = closeEmbedLayers;
+  embedLayersBtn.addEventListener('click', () => {
+    if (embedLayersOpen) closeEmbedLayers(); else openEmbedLayers();
+  });
+  document.addEventListener('pointerdown', e => {
+    if (!embedLayersOpen || !embedLayersPop) return;
+    const t = e.target as Node;
+    if (!embedLayersPop.contains(t) && !embedLayersBtn.contains(t)) closeEmbedLayers();
+  });
+}
+
 function syncWaypointBadge(): void {
   sidebar.setBadge('waypoints', waypoints.list.length);
 }
@@ -418,7 +495,14 @@ app.appendChild(settingsMenu.root);
 settingsMenu.root.innerHTML = `
   <div class="pop-section">
     <div class="pop-title">Theme</div>
-    <div class="segmented" role="radiogroup" aria-label="Colour theme">
+    <div class="segmented" role="radiogroup" aria-label="Interface theme">
+      <button role="radio" data-style-mode="default"><span>Default</span></button>
+      <button role="radio" data-style-mode="lite"><span>Lite</span></button>
+    </div>
+  </div>
+  <div class="pop-section pop-appearance">
+    <div class="pop-title">Appearance</div>
+    <div class="segmented" role="radiogroup" aria-label="Colour appearance">
       <button role="radio" data-theme-mode="system">${iconSvg('monitor', 14)}<span>Auto</span></button>
       <button role="radio" data-theme-mode="light">${iconSvg('sun', 14)}<span>Light</span></button>
       <button role="radio" data-theme-mode="dark">${iconSvg('moon', 14)}<span>Dark</span></button>
@@ -446,6 +530,9 @@ settingsMenu.root.innerHTML = `
   </div>
   <div class="pop-foot"><span class="pop-conn"></span><span class="pop-ver">VibeMAP ${__APP_VERSION__}</span></div>
 `;
+for (const b of settingsMenu.root.querySelectorAll<HTMLButtonElement>('[data-style-mode]')) {
+  b.addEventListener('click', () => theme.setStyle(b.dataset.styleMode as ThemeStyle));
+}
 for (const b of settingsMenu.root.querySelectorAll<HTMLButtonElement>('[data-theme-mode]')) {
   b.addEventListener('click', () => theme.set(b.dataset.themeMode as 'system' | 'light' | 'dark'));
 }
@@ -504,6 +591,9 @@ function syncSettings(): void {
   for (const b of settingsMenu.root.querySelectorAll<HTMLButtonElement>('[data-quality]')) {
     b.setAttribute('aria-checked', String(b.dataset.quality === particles.quality));
   }
+  for (const b of settingsMenu.root.querySelectorAll<HTMLButtonElement>('[data-style-mode]')) {
+    b.setAttribute('aria-checked', String(b.dataset.styleMode === theme.style));
+  }
   for (const b of settingsMenu.root.querySelectorAll<HTMLButtonElement>('[data-theme-mode]')) {
     b.setAttribute('aria-checked', String(b.dataset.themeMode === theme.mode));
   }
@@ -527,8 +617,10 @@ const DIM_LABELS: Record<string, string> = {
 };
 
 function buildWorldMenu(): void {
+  const worlds = settings?.worlds ?? [];
+  worldSelect.hidden = EMBED && worlds.length <= 1;
   worldMenu.textContent = '';
-  for (const w of settings?.worlds ?? []) {
+  for (const w of worlds) {
     const item = el('button', 'world-item', { role: 'option' });
     item.setAttribute('aria-selected', String(w.name === world));
     const dot = el('span', 'world-dot');
@@ -546,6 +638,8 @@ function buildWorldMenu(): void {
 }
 
 function openWorldMenu(): void {
+  settingsMenu.close();
+  closeEmbedLayers();
   worldMenu.hidden = false;
   worldSelect.classList.add('open');
   worldBtn.setAttribute('aria-expanded', 'true');
@@ -555,6 +649,7 @@ function closeWorldMenu(): void {
   worldSelect.classList.remove('open');
   worldBtn.setAttribute('aria-expanded', 'false');
 }
+settingsBtn.addEventListener('click', () => closeWorldMenu());
 worldBtn.addEventListener('click', () => {
   if (worldMenu.hidden) openWorldMenu(); else closeWorldMenu();
 });
@@ -760,9 +855,11 @@ const gesture: GestureInterceptor = {
   tap: (sx, sy, e) => editor.active ? editor.tap(sx, sy, e) : measure.down(sx, sy, e)
 };
 
+let lastWheelHint = -Infinity;
 const input = new Input(map, cam, {
   click(sx, sy) {
     closeWorldMenu();
+    closeEmbedLayers();
     if (editor.active && !cam.mode3d && editor.tool === 'select' && editor.clickSelect(sx, sy)) return;
     const hit = overlay.hitTest(sx, sy, cam);
     // Points anchor on themselves; areas and lines open where they were clicked (a big
@@ -788,13 +885,22 @@ const input = new Input(map, cam, {
     if (editorUI.modalOpen) { editorUI.closeModal(); return; }
     if (measure.hasPoints) { measure.clear(); return; }
     if (popup.open) popup.hide();
+    else if (embedLayersOpen) closeEmbedLayers();
     else if (settingsMenu.open) settingsMenu.close();
     else if (sidebar.openId) sidebar.close();
     closeWorldMenu();
   },
-  interact() { closeWorldMenu(); closeCtxMenu(); },
-  contextMenu(sx, sy) { showContextMenu(sx, sy); }
+  interact() { closeWorldMenu(); closeEmbedLayers(); closeCtxMenu(); },
+  contextMenu(sx, sy) { if (!EMBED) showContextMenu(sx, sy); },
+  wheelBlocked() {
+    const now = performance.now();
+    if (now - lastWheelHint > 3000) {
+      lastWheelHint = now;
+      toast('Hold Ctrl + scroll to zoom', 'info');
+    }
+  }
 });
+input.wheelMode = WHEEL_MODE;
 input.setGesture(gesture);
 // Dev-server only (stripped from production builds): lets tests read camera/editor state.
 if (import.meta.env.DEV) (window as unknown as { vm: unknown }).vm = { cam, editor, measure, particles, overlay, popup };
@@ -831,8 +937,12 @@ new ResizeObserver(doResize).observe(map);
 doResize();
 
 // ---------- HUD ----------
+const hudCoords = hud.querySelector('.hud-coords') as HTMLButtonElement;
 const hudCx = hud.querySelector('.cx') as HTMLElement;
 const hudCz = hud.querySelector('.cz') as HTMLElement;
+hudCoords.addEventListener('click', () => {
+  void copyText(`${Math.round(cam.cx)}, ${Math.round(cam.cz)}`, 'Coordinates copied');
+});
 const hudZoom = hud.querySelector('.hud-zoom') as HTMLElement;
 const hudConvert = hud.querySelector('.hud-convert') as HTMLElement;
 const scaleLine = hud.querySelector('.scalebar-line') as HTMLElement;
@@ -911,8 +1021,16 @@ function frame(now: number): void {
   }
   widgetHost.frame(cam, world, now);
   popup.frame(cam);
-  minimap.frame();
-  updateHud(now);
+  if (!EMBED) {
+    minimap.frame();
+    updateHud(now);
+  } else if (embedCompassNeedle && cam.mode3d) {
+    const t = `rotate(${(-cam.yaw * 180 / Math.PI).toFixed(1)} 20 20)`;
+    if (t !== lastEmbedNeedle) {
+      lastEmbedNeedle = t;
+      embedCompassNeedle.setAttribute('transform', t);
+    }
+  }
   updateDebug(now);
   if (camDirty || wasFollowing) writeHash();
 }
@@ -938,8 +1056,13 @@ function finishSplash(): void {
     setTimeout(() => splash.remove(), 600);
   }, wait);
 }
-renderer.onFirstTile = finishSplash;
-setTimeout(finishSplash, 5000);
+if (EMBED) {
+  splashDone = true;
+  splash.remove();
+} else {
+  renderer.onFirstTile = finishSplash;
+  setTimeout(finishSplash, 5000);
+}
 
 // ---------- boot ----------
 async function init(): Promise<void> {
@@ -978,7 +1101,7 @@ async function init(): Promise<void> {
   }
 
   setConn(backend.kind);
-  sidebar.restore();
+  if (!EMBED) sidebar.restore();
   backend.subscribe({
     players(ps) {
       lastPlayers = ps;
@@ -1008,7 +1131,7 @@ async function init(): Promise<void> {
   // Editor: only on the editor page (the demo keeps it on the map so visitors can try it). A
   // login code from /vibemap editor arrives in the hash; otherwise restore a session or ask.
   const demo = backend.kind === 'mock';
-  const editorHere = !!backend.editor && (EDITOR_PAGE || demo);
+  const editorHere = !EMBED && !!backend.editor && (EDITOR_PAGE || demo);
   if (editorHere) {
     /** Logs in with a `#login=` code in the URL; false if there is none. */
     const loginFromHash = (): boolean => {
@@ -1034,7 +1157,7 @@ async function init(): Promise<void> {
   if (demo) {
     const enterSpan = document.querySelector('.editor-enter span');
     if (enterSpan) enterSpan.textContent = 'Enter editor (demo)';
-    setTimeout(() => toast('Demo mode — procedural terrain, simulated players', 'info'), 900);
+    if (!EMBED) setTimeout(() => toast('Demo mode — procedural terrain, simulated players', 'info'), 900);
   }
   if (!editorHere) {
     const enter = document.querySelector('.editor-enter') as HTMLElement | null;

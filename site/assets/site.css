@@ -174,8 +174,14 @@ section + section { border-top: 1px solid var(--border); }
 .hero h1 .accent { color: var(--grass); }
 .hero .lead { margin: 18px 0 28px; }
 .hero-note { margin-top: 18px; font-size: 14px; color: var(--text-faint); }
-.hero-visual { position: relative; border-radius: 20px; overflow: hidden; border: 1px solid var(--border-strong); box-shadow: var(--shadow); aspect-ratio: 4 / 3; background: #0b1a10; }
+.hero-visual { position: relative; border-radius: 20px; overflow: hidden; border: 1px solid var(--border-strong); box-shadow: var(--shadow); aspect-ratio: 4 / 3; background: #0a0c0b; }
 .hero-visual svg { width: 100%; height: 100%; }
+.hero-visual iframe.hero-embed {
+  position: absolute; inset: 0; width: 100%; height: 100%; border: 0; z-index: 2;
+  opacity: 0; transition: opacity 0.3s var(--ease);
+}
+.hero-visual.embed-live iframe.hero-embed { opacity: 1; }
+.hero-visual.embed-live .chip { opacity: 0; pointer-events: none; transition: opacity 0.25s var(--ease); }
 .hero-visual .chip {
   position: absolute; left: 14px; bottom: 14px; display: flex; align-items: center; gap: 8px;
   padding: 7px 12px; border-radius: 10px; font: 600 13px var(--font); color: #e4f1e7;

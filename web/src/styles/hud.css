@@ -2,7 +2,7 @@
 .hud {
   position: absolute; left: 12px; bottom: 12px; z-index: 30;
   display: flex; align-items: center; gap: 0;
-  height: 38px; padding: 0 0 0 12px;
+  height: 38px; padding: 0;
   border-radius: 12px;
   font: 600 11.5px var(--mono); font-variant-numeric: tabular-nums;
   color: var(--text-dim);
@@ -14,22 +14,29 @@
   to { opacity: 1; transform: none; }
 }
 .hud > * { padding: 0 12px; }
-.hud > :first-child { padding-left: 0; }
 .hud > * + * { border-left: 1px solid var(--border); }
 .hud > [hidden] { display: none; }
-.hud-coords { display: flex; gap: 12px; min-width: 156px; }
+.hud-coords {
+  display: flex; align-items: center; gap: 12px; min-width: 156px; height: 100%;
+  border: 0; border-radius: 11px 0 0 11px;
+  background: transparent; color: inherit; font: inherit;
+  cursor: pointer; transition: background 0.14s ease, color 0.14s ease;
+}
+.hud-coords:hover { background: var(--hover); color: var(--text); }
+.hud-coords:active { background: var(--active); }
+.hud-coords:focus-visible { outline: 2px solid var(--grass); outline-offset: -2px; }
 .hud-coords > span { display: inline-flex; align-items: baseline; gap: 5px; }
-.hud-coords b { color: var(--text); font-weight: 700; min-width: 5ch; }
+.hud-coords b { color: var(--text); font-weight: 700; min-width: 5ch; text-align: left; }
 .hud-coords .ax {
   font: 800 9.5px var(--font); letter-spacing: 0.04em; color: var(--grass);
 }
 .hud-zoom { color: var(--text-faint); min-width: 7ch; }
-.scalebar { display: flex; flex-direction: column; gap: 3px; align-items: flex-start; justify-content: center; min-width: 96px; }
+.scalebar { display: flex; flex-direction: column; gap: 2px; align-items: flex-start; justify-content: center; min-width: 96px; padding-top: 1px; }
 .scalebar-line {
-  height: 5px; border: 1.5px solid var(--text-dim); border-top: 0; border-radius: 0 0 1px 1px;
+  height: 4px; border: 1.5px solid var(--text-dim); border-top: 0; border-radius: 0 0 1px 1px;
   transition: width 0.2s var(--ease-out);
 }
-.scalebar-text { font: 600 9.5px var(--mono); color: var(--text-faint); letter-spacing: 0.04em; }
+.scalebar-text { font: 600 9.5px/1.1 var(--mono); color: var(--text-faint); letter-spacing: 0.04em; }
 
 /* ---------- ?debug overlay ---------- */
 .debug-hud {
@@ -105,9 +112,9 @@
 
 /* ---------- phone ---------- */
 @media (max-width: 720px) {
-  .hud { height: 34px; padding: 0 0 0 10px; font-size: 11px; }
+  .hud { height: 34px; padding: 0; font-size: 11px; }
   .hud > * { padding: 0 9px; }
-  .hud-coords { min-width: 0; gap: 9px; }
+  .hud-coords { min-width: 0; gap: 9px; padding-left: 10px; }
   .hud-coords b { min-width: 0; }
   .scalebar { display: none; }
   .zoombar { right: 8px; bottom: 8px; }

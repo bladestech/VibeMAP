@@ -12,12 +12,22 @@
   <link rel="apple-touch-icon" href="apple-touch-icon.png" />
   <meta name="theme-color" content="#030604" />
   <script>
-    // Apply theme before first paint to avoid a flash.
+    // Apply theme, style and embed mode before first paint to avoid a flash.
     try {
+      var q = new URLSearchParams(location.search);
+      var ev = q.get('embed');
+      var embed = q.has('embed') && ev !== '0' && ev !== 'false';
+      if (embed) document.documentElement.classList.add('embed');
       var m = localStorage.getItem('vibemap.theme') || 'system';
       var dark = m === 'dark' || (m !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
       document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-    } catch (e) { document.documentElement.dataset.theme = 'dark'; }
+      var qs = q.get('style');
+      var s = (qs === 'lite' || qs === 'default') ? qs : (embed ? 'lite' : localStorage.getItem('vibemap.style'));
+      document.documentElement.dataset.style = s === 'lite' ? 'lite' : 'default';
+    } catch (e) {
+      document.documentElement.dataset.theme = 'dark';
+      document.documentElement.dataset.style = 'default';
+    }
   </script>
 </head>
 <body>

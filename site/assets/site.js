@@ -97,7 +97,28 @@ async function speedTeaser() {
   el.prepend(p, small);
 }
 
+// ---- live embedded demo inside the hero card (falls back to the canvas when /demo/ isn't served) ----
+async function initHeroEmbed() {
+  const box = document.querySelector('.hero-visual');
+  if (!box || location.protocol === 'file:') return;
+  const src = box.dataset.embedSrc;
+  if (!src) return;
+  try {
+    const base = src.split('?')[0].replace(/\/?$/, '/');
+    const probe = await fetch(`${base}index.html`, { method: 'HEAD' });
+    if (!probe.ok) return;
+  } catch { return; }
+  const frame = document.createElement('iframe');
+  frame.className = 'hero-embed';
+  frame.src = src;
+  frame.title = 'Interactive VibeMAP demo';
+  frame.loading = 'eager';
+  frame.addEventListener('load', () => box.classList.add('embed-live'), { once: true });
+  box.appendChild(frame);
+}
+
 initTheme();
 initReveal();
 drawHeroMap();
+initHeroEmbed();
 speedTeaser();

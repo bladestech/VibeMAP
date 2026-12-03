@@ -206,9 +206,11 @@
 }
 .minimap.dragging .minimap-canvas { cursor: grabbing; }
 .minimap-n {
-  position: absolute; top: 5px; left: 50%; transform: translateX(-50%);
+  position: absolute; top: 6px; left: 50%; transform: translateX(-50%);
+  padding: 2px 5px; border-radius: 5px;
+  background: var(--overlay); border: 1px solid var(--border);
   font: 800 9px/1 var(--font); color: var(--redstone); letter-spacing: 0.04em;
-  text-shadow: 0 0 3px var(--label-halo), 0 0 2px var(--label-halo); pointer-events: none;
+  pointer-events: none;
 }
 .minimap.collapsed .minimap-frame { display: none; }
 .minimap.collapsed { padding: 3px 3px 3px 5px; }

@@ -161,7 +161,7 @@
 .search-kbd:hover { color: var(--text); border-color: var(--border-strong); }
 .search-kbd:active { transform: scale(0.94); }
 
-.search-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 4px 8px 8px; }
+.search-list { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 6px 8px 12px; scroll-padding-block: 8px; }
 .search-group + .search-group { margin-top: 4px; }
 .search-group-head {
   display: flex; align-items: center; gap: 6px; padding: 10px 10px 6px;

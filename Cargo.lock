@@ -1422,7 +1422,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vibemap"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1448,7 +1448,7 @@ dependencies = [
 
 [[package]]
 name = "vibemap-anvil"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "libdeflater",
@@ -1458,7 +1458,7 @@ dependencies = [
 
 [[package]]
 name = "vibemap-markers"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "rustc-hash",
  "serde",
@@ -1468,14 +1468,14 @@ dependencies = [
 
 [[package]]
 name = "vibemap-nbt"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "thiserror",
 ]
 
 [[package]]
 name = "vibemap-palette"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "parking_lot",
  "png",
@@ -1488,7 +1488,7 @@ dependencies = [
 
 [[package]]
 name = "vibemap-render"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "image-webp",
@@ -1502,7 +1502,7 @@ dependencies = [
 
 [[package]]
 name = "vibemap-web"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -1523,7 +1523,7 @@ dependencies = [
 
 [[package]]
 name = "vibemap-world"
-version = "0.3.2"
+version = "0.4.0"
 dependencies = [
  "rustc-hash",
  "thiserror",

@@ -43,8 +43,8 @@
   --border: rgba(74, 200, 116, 0.15);
   --border-strong: rgba(74, 200, 116, 0.3);
   --text: #e4f1e7;
-  --text-dim: #91aa98;
-  --text-faint: #5a7061;
+  --text-dim: #9fb8a7;
+  --text-faint: #7a9482;
   --hover: rgba(74, 200, 116, 0.08);
   --active: rgba(52, 213, 98, 0.15);
   --glow: rgba(52, 213, 98, 0.32);
@@ -115,12 +115,12 @@ body {
 /* Scrollbars in the artifact's own language */
 * {
   scrollbar-width: thin;
-  scrollbar-color: var(--grass-deep) transparent;
+  scrollbar-color: var(--border-strong) transparent;
 }
 *::-webkit-scrollbar { width: 9px; height: 9px; }
 *::-webkit-scrollbar-track { background: transparent; }
 *::-webkit-scrollbar-thumb {
-  background: var(--grass-deep);
+  background: var(--border-strong);
   border-radius: 8px;
   border: 2px solid transparent;
   background-clip: content-box;

@@ -70,11 +70,13 @@ export class SearchPalette {
   private active = 0;
   private returnFocus: HTMLElement | null = null;
   private readonly listId = `search-list-${++uid}`;
+  enabled = true;
 
   constructor(host: SearchHost, app: HTMLElement) {
     this.host = host;
     this.app = app;
     window.addEventListener('keydown', e => {
+      if (!this.enabled) return;
       if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'k' || e.key === 'K')) {
         e.preventDefault();
         if (this.scrim) this.close(); else this.open();

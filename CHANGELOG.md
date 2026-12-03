@@ -1,5 +1,41 @@
 # Changelog
 
+## [0.4.0] - 2026-12-03
+
+A new flat-carbon **Lite** theme with zero transparency effects, a reduced-HUD **embed mode** for
+putting live maps on server websites and wikis, and UI polish across desktop and mobile. **Most
+people only need `VibeMAP-0.4.0.jar`**: replace the old jar in `plugins/` and restart.
+
+### Added
+- **Lite theme:** switch between `Default` (glass) and `Lite` (flat matte carbon with emerald
+  accents) in the Settings menu. Lite removes all `backdrop-filter` blur, translucent surfaces,
+  glow shadows and map vignette, and automatically adapts to your server's `ui.accent` branding
+  colour using solid opaque tints. Persisted per browser (`vibemap.style`) and applied before
+  first paint.
+- **Reduced-HUD embed mode (`?embed`):** built for `<iframe>` integration on server websites and
+  wikis. Runs in Lite mode by default without overwriting the viewer's full-map preference,
+  condenses controls into a single slim `40 px` top bar (world switcher, floating Layers popover
+  and `2D | 3D` toggle) plus a compact bottom-right zoom bar and 3D north compass, skips the
+  splash screen, hides corner HUD widgets while keeping world-anchored widgets, and supports
+  `?style=default`, `?scroll=ctrl` / `?scroll=off` (so host pages stay scrollable on wheel),
+  `?widgets=1` and standard `#world;x;z;zoom;3d=...` links.
+- **Click-to-copy coordinates:** clicking the `X / Z` readout in the bottom-left HUD copies the
+  current map coordinates.
+- **Live embedded hero map on the project website:** `site/index.html` now runs the interactive
+  `demo/?embed&scroll=ctrl` map directly inside the hero card when `/demo/` is served (with a
+  static canvas fallback offline).
+
+### Changed
+- Improved dark-theme contrast for muted labels, coordinates, widget headers and HUD metadata,
+  toned down scrollbar thumbs, added a backing pill to the minimap north (`N`) indicator, refined
+  HUD scalebar alignment and search list padding, and nested the left rail player-count badge
+  cleanly inside its button.
+
+### Fixed
+- **World switcher stacking:** raised the navbar above the sidebar rail and docked panels so the
+  world dropdown is never hidden behind an open Players or Layers panel.
+- Opening the world menu now closes the Settings popover and vice versa.
+
 ## [0.3.2] - 2026-12-03
 
 Faster full renders, lower peak daemon memory, and a project website. **Most people only need

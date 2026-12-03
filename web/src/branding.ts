@@ -64,14 +64,25 @@ function luminance([r, g, b]: [number, number, number]): number {
   return 0.2126 * lin(r) + 0.7152 * lin(g) + 0.0722 * lin(b);
 }
 
-/** CSS that swaps the accent tokens for both themes. */
+/** Mix two RGB triples into a solid opaque hex colour (zero alpha for Lite flat carbon). */
+function mixHex(a: [number, number, number], b: [number, number, number], t: number): string {
+  const ch = (i: number) => Math.round(a[i] * t + b[i] * (1 - t)).toString(16).padStart(2, '0');
+  return `#${ch(0)}${ch(1)}${ch(2)}`;
+}
+
+/** CSS that swaps the accent tokens for both Default themes and the flat-carbon Lite theme. */
 export function accentCss(hex: string): string {
   const c = rgb(hex);
   const a = (alpha: number) => `rgba(${c[0]}, ${c[1]}, ${c[2]}, ${alpha})`;
   // Text drawn on the accent (primary buttons, active tools): dark on light accents, white otherwise.
   const onAccent = luminance(c) > 0.35 ? '#06110a' : '#ffffff';
   // A very dark accent would vanish on the dark theme: lift it there.
-  const darkAccent = luminance(c) < 0.12 ? shade(c, -0.45) : hex;
+  const lifted: [number, number, number] = luminance(c) < 0.12
+    ? [Math.round(c[0] + (255 - c[0]) * 0.45), Math.round(c[1] + (255 - c[1]) * 0.45), Math.round(c[2] + (255 - c[2]) * 0.45)]
+    : c;
+  const darkAccent = luminance(c) < 0.12 ? `rgb(${lifted[0]}, ${lifted[1]}, ${lifted[2]})` : hex;
+  const carbon: [number, number, number] = [18, 21, 19];
+  const carbonBorder: [number, number, number] = [37, 40, 38];
   return `
 :root, :root[data-theme='dark'] {
   --grass: ${darkAccent}; --grass-deep: ${shade(c, 0.35)};
@@ -82,6 +93,15 @@ export function accentCss(hex: string): string {
 :root[data-theme='light'] {
   --grass: ${luminance(c) > 0.4 ? shade(c, 0.3) : hex}; --grass-deep: ${shade(c, 0.45)};
   --glow: ${a(0.28)}; --active: ${a(0.13)};
+  --on-accent: ${onAccent};
+}
+:root[data-style='lite'], :root[data-style='lite'][data-theme='dark'], :root[data-style='lite'][data-theme='light'] {
+  --grass: ${darkAccent}; --grass-deep: ${shade(c, 0.35)};
+  --border: ${mixHex(lifted, carbonBorder, 0.10)};
+  --border-strong: ${mixHex(lifted, carbonBorder, 0.34)};
+  --active: ${mixHex(lifted, carbon, 0.15)};
+  --hover: ${mixHex(lifted, carbon, 0.08)};
+  --glow: transparent;
   --on-accent: ${onAccent};
 }`;
 }

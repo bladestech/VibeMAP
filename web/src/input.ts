@@ -1,6 +1,8 @@
 import type { Camera } from './camera';
 import { clamp } from './util';
 
+export type WheelMode = 'normal' | 'ctrl' | 'off';
+
 export interface InputCallbacks {
   click(sx: number, sy: number): void;
   hover(sx: number, sy: number): void;
@@ -9,6 +11,7 @@ export interface InputCallbacks {
   escape(): void;
   interact(): void;
   contextMenu?(sx: number, sy: number, e: MouseEvent): void;
+  wheelBlocked?(): void;
 }
 
 /** Lets the editor take over single-pointer gestures while a tool is active. */
@@ -54,6 +57,7 @@ export class Input {
   /** The current press may be an editor click (see GestureInterceptor.wantsTap). */
   private tapCandidate = false;
   private spaceHeld = false;
+  wheelMode: WheelMode = 'normal';
 
   constructor(el: HTMLElement, cam: Camera, cb: InputCallbacks) {
     this.el = el; this.cam = cam; this.cb = cb;
@@ -288,6 +292,11 @@ export class Input {
   private onLeave = (): void => { this.cb.hoverEnd(); };
 
   private onWheel = (e: WheelEvent): void => {
+    if (this.wheelMode === 'off') return;
+    if (this.wheelMode === 'ctrl' && !e.ctrlKey && !e.metaKey) {
+      this.cb.wheelBlocked?.();
+      return;
+    }
     e.preventDefault();
     this.cb.interact();
     const p = this.local(e);

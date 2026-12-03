@@ -1,0 +1,512 @@
+/* ============================================================
+   Lite theme: full flat carbon with emerald (or brand-accent)
+   hints and zero transparency effects (no blur, no rgba glass,
+   no drop-shadow glows, no translucent scrims or vignette).
+   ============================================================ */
+
+:root[data-style='lite'],
+:root[data-style='lite'][data-theme='dark'],
+:root[data-style='lite'][data-theme='light'] {
+  --bg0: #0a0c0b;
+  --bg1: #101311;
+  --surface: #121513;
+  --surface-solid: #121513;
+  --surface-raised: #181c19;
+  --overlay: #121513;
+  --scrim: transparent;
+
+  --glass-blur: none;
+  --glass-tint: none;
+  --glass-edge: transparent;
+  --glass-hi: transparent;
+
+  --border: #242b26;
+  --border-strong: #2d4636;
+  --text: #edf3ef;
+  --text-dim: #a4b4a9;
+  --text-faint: #77887d;
+
+  --hover: #1a201c;
+  --active: #14261c;
+  --glow: transparent;
+  --shadow: none;
+  --shadow-sm: none;
+
+  --label-halo: #0b0e0c;
+  --grid: #1b221e;
+  --grid-major: #26312a;
+  --void-a: #0a0c0b;
+  --void-b: #0a0c0b;
+  --void-c: #0a0c0b;
+
+  --grass: #34d562;
+  --grass-deep: #1a8c34;
+  --water: #4aa8ff;
+  --amber: #ffb224;
+  --redstone: #ff5c5c;
+  --diamond: #3ee6d8;
+  --ender: #e879f9;
+  --success: #4ade80;
+  --warning: #fbbf24;
+  --danger: #f87171;
+  --info: #60a5fa;
+  --on-accent: #06110a;
+
+  color-scheme: dark;
+}
+
+/* ---------- flat map void & no vignette ---------- */
+:root[data-style='lite'] .map {
+  background: var(--bg0);
+  animation: none;
+}
+:root[data-style='lite'] .vignette {
+  display: none;
+}
+
+/* ---------- zero transparency / zero blur surfaces ---------- */
+:root[data-style='lite'] .glass,
+:root[data-style='lite'] .glass.glass-dense {
+  background: var(--surface-solid);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 1px solid var(--border);
+  box-shadow: none;
+}
+
+/* Crisp structural accents on major chrome */
+:root[data-style='lite'] .navbar {
+  border-color: var(--border);
+  border-bottom-color: var(--border-strong);
+}
+:root[data-style='lite'] .brand-mark {
+  box-shadow: none;
+}
+:root[data-style='lite'] .rail,
+:root[data-style='lite'] .hud,
+:root[data-style='lite'] .zoombar,
+:root[data-style='lite'] .minimap,
+:root[data-style='lite'] .terrain-dock,
+:root[data-style='lite'] .editor-toolbar {
+  border-color: var(--border);
+}
+/* Floating menus/popovers get a solid 2px carbon moat (zero blur, zero alpha)
+   so they separate cleanly even when overlapping another flat carbon panel. */
+:root[data-style='lite'] .popover,
+:root[data-style='lite'] .world-menu,
+:root[data-style='lite'] .ctx-menu {
+  border-color: var(--border-strong);
+  box-shadow: 0 0 0 2px var(--bg0);
+}
+
+/* ---------- buttons & controls: flat solid fills, crisp emerald hints ---------- */
+:root[data-style='lite'] .btn:hover {
+  transform: none;
+}
+:root[data-style='lite'] .btn[aria-pressed='true'],
+:root[data-style='lite'] .btn.on {
+  background: var(--active);
+  color: var(--grass);
+  border-color: var(--border-strong);
+  box-shadow: none;
+}
+:root[data-style='lite'] .btn.primary {
+  background: var(--grass);
+  color: var(--on-accent, #06110a);
+  border-color: var(--grass);
+  box-shadow: none;
+}
+:root[data-style='lite'] .btn.primary:hover {
+  filter: brightness(1.07);
+}
+:root[data-style='lite'] .btn.danger:hover {
+  background: #2b1616;
+  border-color: #5c2727;
+}
+:root[data-style='lite'] .btn .badge {
+  background: var(--grass);
+  color: var(--on-accent, #06110a);
+  box-shadow: 0 0 0 2px var(--surface-solid);
+}
+
+:root[data-style='lite'] .world-btn {
+  background: var(--surface-raised);
+  border-color: var(--border);
+}
+:root[data-style='lite'] .world-btn:hover {
+  border-color: var(--grass);
+  box-shadow: none;
+  transform: none;
+}
+:root[data-style='lite'] .world-dot,
+:root[data-style='lite'] .conn-dot,
+:root[data-style='lite'] .pop-conn::before {
+  box-shadow: none;
+}
+:root[data-style='lite'] .conn {
+  background: var(--surface-raised);
+}
+
+:root[data-style='lite'] .nav-search {
+  background: var(--surface-raised);
+  border-color: var(--border);
+}
+:root[data-style='lite'] .nav-search:hover {
+  background: var(--hover);
+  border-color: var(--border-strong);
+}
+:root[data-style='lite'] .nav-search:focus-visible {
+  border-color: var(--grass);
+  box-shadow: none;
+}
+:root[data-style='lite'] .nav-kbd {
+  background: var(--surface-solid);
+}
+
+:root[data-style='lite'] .nav-relief.on {
+  color: var(--amber);
+  background: #251f11;
+  border-color: #5c4618;
+  box-shadow: none;
+}
+
+/* View 2D/3D segmented switch */
+:root[data-style='lite'] .view-seg {
+  background: var(--bg0);
+  border-color: var(--border);
+}
+:root[data-style='lite'] .view-seg-thumb {
+  background: var(--active);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+:root[data-style='lite'] .view-seg[data-mode='3d'] .view-seg-thumb {
+  background: #122625;
+  box-shadow: inset 0 0 0 1px #275e5a;
+}
+
+/* Settings segmented control */
+:root[data-style='lite'] .segmented {
+  background: var(--bg0);
+  border-color: var(--border);
+}
+:root[data-style='lite'] .segmented button[aria-checked='true'] {
+  background: var(--active);
+  color: var(--grass);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+:root[data-style='lite'] .pop-switch i::after,
+:root[data-style='lite'] .td-switch::after,
+:root[data-style='lite'] .fx-switch::after {
+  box-shadow: none;
+}
+:root[data-style='lite'] .pop-switch input:checked + i,
+:root[data-style='lite'] .td-toggle input:checked + .td-switch,
+:root[data-style='lite'] .fx-label input:checked ~ .fx-switch {
+  background: var(--grass);
+  box-shadow: none;
+}
+:root[data-style='lite'] .pop-switch input:checked + i::after,
+:root[data-style='lite'] .td-toggle input:checked + .td-switch::after,
+:root[data-style='lite'] .fx-label input:checked ~ .fx-switch::after {
+  background: var(--on-accent, #06110a);
+}
+
+/* Rail indicator: crisp flat emerald bar */
+:root[data-style='lite'] .rail-btn[aria-pressed='true']::before {
+  box-shadow: none;
+}
+
+/* ---------- panels ---------- */
+:root[data-style='lite'] .panel-head {
+  border-bottom-color: var(--border);
+}
+:root[data-style='lite'] .panel-icon,
+:root[data-style='lite'] .panel-empty-icon {
+  background: var(--active);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+:root[data-style='lite'] .filter-input {
+  background: var(--bg0);
+  border-color: var(--border);
+}
+:root[data-style='lite'] .filter-input:focus {
+  border-color: var(--grass);
+  background: var(--bg0);
+  box-shadow: none;
+}
+:root[data-style='lite'] .tree-edit-badge {
+  background: #122625;
+}
+:root[data-style='lite'] .tri[aria-checked='true'] {
+  box-shadow: none;
+}
+:root[data-style='lite'] .player-row.following {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+:root[data-style='lite'] .player-row.following::before {
+  box-shadow: none;
+}
+:root[data-style='lite'] .player-avatar {
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+:root[data-style='lite'] .player-row.following .player-avatar {
+  box-shadow: 0 0 0 2px var(--grass);
+}
+:root[data-style='lite'] .wp-dot {
+  box-shadow: none;
+}
+:root[data-style='lite'] .wp-go:hover .wp-dot {
+  transform: none;
+  box-shadow: none;
+}
+:root[data-style='lite'] .pm-head {
+  box-shadow: 0 0 0 2px var(--label-halo);
+}
+:root[data-style='lite'] .player-marker.following .pm-head {
+  box-shadow: 0 0 0 2px var(--grass);
+}
+:root[data-style='lite'] .pm-label {
+  background: var(--surface-solid);
+  border-color: var(--border-strong);
+  box-shadow: none;
+}
+
+/* ---------- widgets ---------- */
+:root[data-style='lite'] .widget-body::before {
+  background: var(--border);
+}
+:root[data-style='lite'] .widget-icon {
+  background: var(--active);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+:root[data-style='lite'] .widget-close.btn:hover {
+  background: #2b1616;
+}
+:root[data-style='lite'] .w-progress-track {
+  background: var(--bg0);
+}
+:root[data-style='lite'] .w-progress-fill {
+  background: var(--fill);
+  box-shadow: none;
+}
+:root[data-style='lite'] .clock-dial {
+  filter: none;
+}
+:root[data-style='lite'] .weather-scene {
+  box-shadow: inset 0 0 0 1px var(--border);
+}
+:root[data-style='lite'] .widget.world-anchored {
+  box-shadow: none;
+  border-color: var(--border-strong);
+}
+:root[data-style='lite'] .widget.world-anchored.occluded {
+  opacity: 1;
+  border-color: var(--border);
+}
+
+/* ---------- overlays: search palette, popups, tooltips, toasts ---------- */
+:root[data-style='lite'] .search-scrim,
+:root[data-style='lite'] .modal-scrim {
+  background: transparent;
+}
+:root[data-style='lite'] .search-card,
+:root[data-style='lite'] .modal {
+  background: var(--surface-solid);
+  border: 1px solid var(--border-strong);
+  border-top: 2px solid var(--grass);
+  box-shadow: 0 0 0 3px var(--bg0);
+}
+:root[data-style='lite'] .search-row.on {
+  background: var(--active);
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+:root[data-style='lite'] .search-row.on::before {
+  box-shadow: none;
+}
+:root[data-style='lite'] .search-row.on .search-icon {
+  box-shadow: inset 0 0 0 1px var(--border-strong);
+}
+:root[data-style='lite'] .search-icon,
+:root[data-style='lite'] .search-kbd,
+:root[data-style='lite'] .search-card kbd,
+:root[data-style='lite'] .search-enter kbd {
+  background: var(--surface-raised);
+  color: var(--text);
+}
+:root[data-style='lite'] .search-icon {
+  color: var(--text-dim);
+}
+:root[data-style='lite'] .tooltip {
+  background: var(--surface-solid);
+  border-color: var(--border-strong);
+  box-shadow: none;
+}
+:root[data-style='lite'] .toast {
+  background: var(--surface-solid);
+  border: 1px solid var(--border-strong);
+  border-left: 3px solid var(--grass);
+  box-shadow: none;
+}
+:root[data-style='lite'] .popup {
+  border-color: var(--border-strong);
+}
+:root[data-style='lite'] .popup-arrow {
+  background: var(--surface-solid);
+  border-color: var(--border-strong);
+}
+
+/* ---------- terrain dock & minimap ---------- */
+:root[data-style='lite'] .td-compass:hover {
+  filter: none;
+  transform: none;
+}
+:root[data-style='lite'] .td-range::-webkit-slider-runnable-track {
+  background: linear-gradient(90deg, var(--grass), var(--grass)) 0 0 / var(--fill) 100% no-repeat, var(--border);
+}
+:root[data-style='lite'] .td-range::-moz-range-progress {
+  background: var(--grass);
+}
+:root[data-style='lite'] .td-range::-webkit-slider-thumb {
+  background: var(--text);
+  border-color: var(--grass);
+  box-shadow: none;
+}
+:root[data-style='lite'] .td-range::-moz-range-thumb {
+  background: var(--text);
+  border-color: var(--grass);
+  box-shadow: none;
+}
+:root[data-style='lite'] .td-range:hover::-webkit-slider-thumb,
+:root[data-style='lite'] .td-range:active::-webkit-slider-thumb {
+  box-shadow: none;
+}
+:root[data-style='lite'] .td-range:disabled::-webkit-slider-runnable-track {
+  background: var(--border);
+}
+:root[data-style='lite'] .td-range:disabled::-moz-range-progress {
+  background: var(--border);
+}
+:root[data-style='lite'] .td-range:disabled::-webkit-slider-thumb {
+  background: var(--text-faint);
+  border-color: var(--text-faint);
+  box-shadow: none;
+}
+:root[data-style='lite'] .td-range:disabled::-moz-range-thumb {
+  background: var(--text-faint);
+  border-color: var(--text-faint);
+  box-shadow: none;
+}
+:root[data-style='lite'] .minimap-n {
+  background: var(--surface-solid);
+  border-color: var(--border-strong);
+  text-shadow: none;
+}
+
+/* ---------- effects panel ---------- */
+:root[data-style='lite'] .fx-note {
+  background: var(--surface-raised);
+}
+:root[data-style='lite'] .fx-icon.fx-emitter {
+  background: #27162b;
+  border-color: #4f2857;
+}
+:root[data-style='lite'] .fx-icon.fx-path {
+  background: #261f10;
+  border-color: #5c4618;
+}
+
+/* ---------- editor ---------- */
+:root[data-style='lite'] .editor-enter {
+  background: #c43630;
+  border-color: #e05a54;
+  box-shadow: none;
+}
+:root[data-style='lite'] .editor-enter:hover {
+  background: #d8433c;
+  box-shadow: none;
+}
+:root[data-style='lite'] .editor-enter[data-demo]::after {
+  background: #8f221e;
+}
+:root[data-style='lite'] .et-group {
+  background: var(--bg0);
+  border: 1px solid var(--border);
+}
+:root[data-style='lite'] .et-tool.on,
+:root[data-style='lite'] .et-tool[aria-pressed='true'] {
+  background: var(--grass);
+  color: var(--on-accent, #06110a);
+  box-shadow: none;
+}
+:root[data-style='lite'] .et-snap.on,
+:root[data-style='lite'] .et-snap[aria-pressed='true'] {
+  background: #122625;
+  border-color: #275e5a;
+  box-shadow: none;
+}
+:root[data-style='lite'] .et-hint3d {
+  background: #261f10;
+  border-color: #5c4618;
+}
+:root[data-style='lite'] .et-leave:hover,
+:root[data-style='lite'] .rt-rm:hover {
+  background: #2b1616;
+  border-color: #5c2727;
+}
+:root[data-style='lite'] .sheet-metrics span {
+  background: #122625;
+  border-color: #275e5a;
+}
+:root[data-style='lite'] .field-input,
+:root[data-style='lite'] .et-layer-select,
+:root[data-style='lite'] .lm-name,
+:root[data-style='lite'] .lm-parent,
+:root[data-style='lite'] .style-row,
+:root[data-style='lite'] .rt-row {
+  background-color: var(--bg0);
+}
+:root[data-style='lite'] .field-input:focus,
+:root[data-style='lite'] .et-layer-select:focus-visible,
+:root[data-style='lite'] .lm-name:focus,
+:root[data-style='lite'] .lm-parent:focus-visible,
+:root[data-style='lite'] .color-input:focus-visible {
+  box-shadow: none;
+  border-color: var(--grass);
+}
+:root[data-style='lite'] .icon-cell.on {
+  box-shadow: none;
+}
+:root[data-style='lite'] .swatch {
+  border-color: var(--border-strong);
+  box-shadow: none;
+}
+:root[data-style='lite'] .swatch.on {
+  box-shadow: 0 0 0 2px var(--surface-solid), 0 0 0 4px var(--grass);
+}
+:root[data-style='lite'] .sheet-delete {
+  border-color: #5c2727;
+}
+:root[data-style='lite'] .modal-foot .btn.danger {
+  background: #c43630;
+  border-color: #e05a54;
+}
+:root[data-style='lite'] .modal-foot .btn.danger:hover {
+  background: #d8433c;
+}
+
+/* ---------- splash ---------- */
+:root[data-style='lite'] .splash {
+  background: var(--bg0);
+}
+:root[data-style='lite'] .splash-mark {
+  box-shadow: 0 0 0 1px var(--border-strong);
+  animation: none;
+}
+:root[data-style='lite'] .splash-bar i {
+  background: var(--grass);
+}
+
+/* Hide light/dark appearance selector when Lite is active (Lite is always flat carbon). */
+:root[data-style='lite'] .pop-appearance {
+  display: none;
+}

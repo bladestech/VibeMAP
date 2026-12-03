@@ -43,21 +43,30 @@ export function toast(msg: string, icon = 'check'): void {
 }
 
 export type ThemeMode = 'system' | 'light' | 'dark';
+export type ThemeStyle = 'default' | 'lite';
+
+export interface ThemeOptions {
+  /** Override initial style in memory without modifying localStorage (used by ?embed / ?style=). */
+  overrideStyle?: ThemeStyle;
+}
 
 export class Theme {
   mode: ThemeMode;
+  style: ThemeStyle;
   onChange: (() => void) | null = null;
   private mq = window.matchMedia('(prefers-color-scheme: dark)');
 
-  constructor() {
+  constructor(opts?: ThemeOptions) {
     const saved = storageGet('vibemap.theme');
     this.mode = saved === 'light' || saved === 'dark' ? saved : 'system';
+    const savedStyle = storageGet('vibemap.style');
+    this.style = opts?.overrideStyle ?? (savedStyle === 'lite' ? 'lite' : 'default');
     this.mq.addEventListener('change', () => { if (this.mode === 'system') this.apply(); });
     this.apply();
   }
 
   get dark(): boolean {
-    return document.documentElement.dataset.theme === 'dark';
+    return this.style === 'lite' || document.documentElement.dataset.theme === 'dark';
   }
 
   cycle(): ThemeMode {
@@ -71,9 +80,20 @@ export class Theme {
     this.apply();
   }
 
+  setStyle(style: ThemeStyle): void {
+    this.style = style;
+    storageSet('vibemap.style', style);
+    this.apply();
+  }
+
   apply(): void {
     const dark = this.mode === 'dark' || (this.mode === 'system' && this.mq.matches);
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    document.documentElement.dataset.style = this.style;
+    const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (meta) {
+      meta.content = this.style === 'lite' ? '#0a0c0b' : dark ? '#030604' : '#e7efe6';
+    }
     this.onChange?.();
   }
 

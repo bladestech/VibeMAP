@@ -183,6 +183,39 @@ ui:
   link: https://discord.gg/yourinvite
 ```
 
+## Themes and embedding
+
+Viewers can switch between two UI styles in the Settings menu (remembered per browser):
+
+- **Default** — translucent glass chrome with `Auto`, `Light` and `Dark` appearance options.
+- **Lite** — flat matte carbon with emerald accents (or your server's `ui.accent` branding colour)
+  and zero transparency, blur or glow effects.
+
+To embed a live map on your server website or wiki, add `?embed` to the map URL in an `<iframe>`:
+
+```html
+<iframe
+  src="https://map.yourserver.example/?embed&scroll=ctrl"
+  width="100%"
+  height="480"
+  style="border:0;border-radius:12px"
+  loading="lazy">
+</iframe>
+```
+
+Embed mode defaults to **Lite** (without changing the visitor's saved full-map theme), skips the
+splash screen, keeps world-anchored widgets while hiding corner HUD widgets, and condenses controls
+into a slim top bar (world switcher, floating Layers menu and `2D | 3D`) plus a compact zoom bar
+and 3D north compass. Standard `#world;x;z;zoom;3d=pitch,yaw` hashes work too.
+
+| Query parameter | Effect |
+| --- | --- |
+| `?embed` / `?embed=1` | Enable reduced-HUD embed mode (Lite theme by default) |
+| `?style=default` / `?style=lite` | Override UI theme without modifying `localStorage` |
+| `?scroll=ctrl` | Require `Ctrl + scroll` to zoom so scrolling the host page isn't hijacked |
+| `?scroll=off` | Disable mouse-wheel zoom completely |
+| `?widgets=1` | Also show corner HUD widgets inside an embed |
+
 ## Running it on a public server
 
 - Put the map behind a reverse proxy with **HTTPS** (nginx, Caddy) if anyone uses the editor, and
@@ -196,7 +229,7 @@ Add the API from [JitPack](https://jitpack.io/#bladestech/VibeMAP) as a compile-
 
 ```kotlin
 repositories { maven("https://jitpack.io") }
-dependencies { compileOnly("com.github.bladestech:VibeMAP:v0.3.2") }
+dependencies { compileOnly("com.github.bladestech:VibeMAP:v0.4.0") }
 ```
 
 ```java
@@ -215,9 +248,9 @@ declarative, thread-safe and removed automatically when your plugin disables. Th
 | --- | --- |
 | [Quick install](#quick-install) | [Architecture](ARCHITECTURE.md) |
 | [Commands and permissions](#commands-and-permissions) | [Admin editor](docs/EDITOR.md) |
-| [Public servers](#running-it-on-a-public-server) and [security](SECURITY.md) | [3D terrain](docs/TERRAIN3D.md) |
-| [Changelog](CHANGELOG.md) | [Benchmarks](bench/README.md) |
-| [Plugin API guide](docs/API.md) | [Particle effects API](docs/EFFECTS.md) |
+| [Themes and website embedding](#themes-and-embedding) | [3D terrain](docs/TERRAIN3D.md) |
+| [Public servers](#running-it-on-a-public-server) and [security](SECURITY.md) | [Benchmarks](bench/README.md) |
+| [Changelog](CHANGELOG.md) · [Plugin API guide](docs/API.md) | [Particle effects API](docs/EFFECTS.md) |
 
 <details>
 <summary><b>Building from source</b></summary>

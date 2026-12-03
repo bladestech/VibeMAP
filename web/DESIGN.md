@@ -34,10 +34,29 @@ diamond cyan and ender magenta are rare accents. Nothing is default gray.
 
 The void behind missing tiles is a **three-stop drifting mesh gradient**
 (`--void-a/b/c`, 46 s alternate animation) so even unrendered space feels alive.
-Theme follows the system (`system → light → dark` cycle button), persisted in
-`localStorage["vibemap.theme"]`, applied pre-paint by an inline script in
-`index.html`. Canvas overlays re-read their palette from CSS variables on every
-theme change, so map labels/grid stay in the same language as the chrome.
+Two interface styles are available in Settings (`localStorage["vibemap.style"]`,
+applied pre-paint via `data-style`):
+
+- **Default (`data-style="default"`)** — dark/light frosted glass chrome following
+  `Auto | Light | Dark` (`localStorage["vibemap.theme"]`, `data-theme`).
+- **Lite (`data-style="lite"`, `src/styles/lite.css`)** — flat matte carbon
+  (`#0a0c0b` void, `#121513` surfaces, `#242b26` / `#2d4636` borders) with emerald
+  accents (`#34d562`) and **zero transparency effects** (no `backdrop-filter`, no
+  `rgba()` surfaces, no glow shadows, no vignette). Floating overlays use a solid
+  `2–3 px` `#0a0c0b` moat to separate cleanly over dark panels. Server `ui.accent`
+  branding (`src/branding.ts`) derives opaque hex-mixed Lite tokens automatically.
+
+**Reduced-HUD embed mode (`?embed`, `src/styles/embed.css`):** designed for website
+`<iframe>` integration. Activates `<html class="embed">` pre-paint, defaults to
+Lite without overwriting `localStorage` (overridable via `?style=default`), skips
+the splash screen, hides corner HUD widgets by default (keeping world-anchored
+widgets; `?widgets=1` restores corner widgets), condenses controls into a `40 px`
+top bar (world switcher, floating Layers popover, `2D | 3D`) plus a compact zoombar
+and `40×40 px` 3D north compass, and supports `?scroll=ctrl` / `?scroll=off` so
+scrolling a host page over the iframe isn't hijacked.
+
+Canvas overlays re-read their palette from CSS variables on every theme/style change,
+so map labels/grid stay in the same language as the chrome.
 
 ### Type
 
