@@ -1,0 +1,63 @@
+{
+  "renderer": "VibeMAP 0.3.1",
+  "server": "Paper 26.3",
+  "jvm": "java -Xms4G -Xmx4G",
+  "world": "bench world: seed vibemap, central 7x7 regions, 49 regions, 50,176 chunks, 445 MB",
+  "date": "2026-12-03",
+  "machine": {
+    "cpu": "AMD Ryzen 5 5600 6-Core Processor",
+    "logical_cores": 12,
+    "physical_cores": 6,
+    "ram_gb": 16,
+    "os": "Windows-11-10.0.26300-SP0"
+  },
+  "command": "vibemap render world",
+  "runs": [
+    {
+      "seconds": 0.7,
+      "idle_before": {
+        "other_cpu_pct": 3.6,
+        "net_bytes_per_s": 2212,
+        "seconds": 60
+      },
+      "finish_line": "[03:16:07 INFO]: [VibeMAP] [VibeMAP] Full render of world finished: 49 regions (49 re-rendered), 50,176 chunks in 1s",
+      "jvm_peak_rss_mb": 2040,
+      "children_peak_rss_mb": 581,
+      "jvm_cpu_s": 0.12,
+      "children_cpu_s": 5.09,
+      "output_bytes": 28793692,
+      "tick_samples": []
+    },
+    {
+      "seconds": 0.75,
+      "idle_before": {
+        "other_cpu_pct": 3.5,
+        "net_bytes_per_s": 1675,
+        "seconds": 60
+      },
+      "finish_line": "[03:17:29 INFO]: [VibeMAP] [VibeMAP] Full render of world finished: 49 regions (49 re-rendered), 50,176 chunks in 1s",
+      "jvm_peak_rss_mb": 2057,
+      "children_peak_rss_mb": 593,
+      "jvm_cpu_s": 0.06,
+      "children_cpu_s": 5.34,
+      "output_bytes": 28793692,
+      "tick_samples": []
+    },
+    {
+      "seconds": 0.7,
+      "idle_before": {
+        "other_cpu_pct": 3.8,
+        "net_bytes_per_s": 1431,
+        "seconds": 60
+      },
+      "finish_line": "[03:18:52 INFO]: [VibeMAP] [VibeMAP] Full render of world finished: 49 regions (49 re-rendered), 50,176 chunks in 1s",
+      "jvm_peak_rss_mb": 2085,
+      "children_peak_rss_mb": 582,
+      "jvm_cpu_s": 0.05,
+      "children_cpu_s": 5.19,
+      "output_bytes": 28793692,
+      "tick_samples": []
+    }
+  ],
+  "median_seconds": 0.7
+}

@@ -14,7 +14,7 @@
 /bench/server
 /bench/jars
 /bench/results/*.log
-/bench/results/*.raw
+/bench/results/*.out
 /plugin/natives
 /web/shots
 /.claude

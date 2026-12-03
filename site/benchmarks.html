@@ -4,7 +4,7 @@
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Benchmarks · VibeMAP</title>
-<meta name="description" content="Full-render benchmark of VibeMAP, squaremap, BlueMap and dynmap on the same world and machine, with every renderer's version and settings." />
+<meta name="description" content="Full-render benchmark of VibeMAP, squaremap, Pl3xMap and BlueMap on the same world and machine, with every renderer's version and settings." />
 <link rel="icon" href="assets/favicon-32.png" sizes="32x32" />
 <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" />
 <link rel="stylesheet" href="assets/site.css" />
@@ -31,7 +31,7 @@
       <div>
         <div class="eyebrow">Benchmarks</div>
         <h1>How fast is a full render?</h1>
-        <p class="lead">VibeMAP, squaremap, BlueMap and dynmap each render the same 148,225-chunk world on
+        <p class="lead">VibeMAP, squaremap, Pl3xMap and BlueMap each render the same 50,176-chunk world on
           the same server and machine, with their default settings. Every number below names the
           renderer version it was recorded with.</p>
         <div id="status"></div>
@@ -65,8 +65,10 @@
       <div class="eyebrow">Cost while rendering</div>
       <h2>What the render costs the server</h2>
       <p class="dim prose">Tick durations come from spark every 10 seconds during the render (50 ms is
-        a full tick: above it the server falls behind). Memory is the peak resident size of the server
-        process and, for VibeMAP, its separate daemon. CPU time is summed over all cores.</p>
+        a full tick: above it the server falls behind). A render that ends before the first sample shows
+        n/a. Memory is the peak resident size of the server
+        process and, for VibeMAP, its separate daemon; the server is started with a fixed 4 GB heap,
+        so its figure mostly shows how much of that heap was touched. CPU time is summed over all cores.</p>
       <div class="table-wrap" style="margin-top:22px"><table id="impact-table"></table></div>
     </div>
   </section>
@@ -76,8 +78,7 @@
       <div class="eyebrow">Not the same work</div>
       <h2>What each renderer produces</h2>
       <p class="dim prose">These tools make different maps, so raw speed is only part of the story.
-        BlueMap builds real 3D models and dynmap renders three map styles by default; both do much
-        more work per chunk than a top-down 2D map. Read the times with that in mind.</p>
+        BlueMap builds real 3D models, which is much more work per chunk than a top-down 2D map. Read the times with that in mind.</p>
       <div class="table-wrap" style="margin-top:22px"><table id="work-table"></table></div>
     </div>
   </section>
@@ -94,8 +95,10 @@
           <li>Before each run the script waits until the rest of the machine is idle (low CPU and
             network for a full minute) and records that reading with the result.</li>
           <li>The script sends the renderer's own full-render command and stops the clock at its own
-            "finished" message. BlueMap logs nothing when done, so its status command is polled every
-            2 seconds.</li>
+            "finished" message. Pl3xMap and BlueMap log nothing when done, so their status commands are
+            polled (Pl3xMap every 0.25 seconds, BlueMap every 2) and the clock stops at the first
+            idle reply. Pl3xMap also renders the world by itself on startup; that is allowed to
+            finish before the timed run.</li>
           <li>Three runs per renderer, median reported. A renderer whose run takes over 30 minutes is
             run once, and marked as such.</li>
           <li>The operating system's file cache is warm for every run (each tool reads the world
@@ -109,8 +112,8 @@
         <h2>World and machine</h2>
         <dl class="facts" id="facts"></dl>
         <div class="callout" style="margin-top:22px"><strong>Caveats.</strong> One machine and one world:
-          your hardware, world and settings will give different numbers. squaremap, BlueMap and dynmap
-          can all be tuned for more speed (more threads, fewer maps); these are the settings a new
+          your hardware, world and settings will give different numbers. squaremap, Pl3xMap and BlueMap
+          can all be tuned for more speed (more threads, fewer maps or detail); these are the settings a new
           install gets. VibeMAP renders in a separate native process, which is a design advantage, not
           a tuning trick, and also means it uses CPU outside the server's own limits.</div>
       </div>

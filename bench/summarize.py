@@ -11,7 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 RESULTS = ROOT / "bench" / "results"
 OUT = ROOT / "site" / "data" / "benchmarks.json"
-CHUNKS = 148_225
+CHUNKS = 50_176
 
 # What each renderer produces with its default settings, so readers can judge the work done.
 PROFILES = {
@@ -35,6 +35,13 @@ PROFILES = {
         "where": "Inside the server JVM, reading region files itself",
         "threads": "2 render threads (default)",
     },
+    "pl3xmap": {
+        "name": "Pl3xMap", "url": "https://github.com/granny/Pl3xMap",
+        "produces": "Top-down 2D map (vintage_story renderer, the default) with biome blending and "
+                    "translucent water, 4 zoom levels (PNG)",
+        "where": "Inside the server JVM",
+        "threads": "Half the CPU threads (6 here, default)",
+    },
     "dynmap": {
         "name": "dynmap", "url": "https://github.com/webbukkit/dynmap",
         "produces": "Three maps per world by default: flat (top-down), surface (isometric 3D-style) "
@@ -43,7 +50,13 @@ PROFILES = {
         "threads": "Default (full renders use few threads unless parallelrendercnt is set)",
     },
 }
-ORDER = ["vibemap", "squaremap", "bluemap", "dynmap"]
+# Observations from reading the raw console logs, shown next to the runs.
+NOTES = {
+    "pl3xmap": "Each run spent 4 to 5.5 s after the command before Pl3xMap touched the first chunk; "
+               "the rendering itself took about 8.4 s. Both are part of the time an admin waits.",
+}
+# dynmap is left out for now: a default full render (three maps) takes hours here.
+ORDER = ["vibemap", "squaremap", "pl3xmap", "bluemap"]
 
 
 def latest(renderer: str):
@@ -83,7 +96,7 @@ def entry(rid: str) -> dict:
         "daemon_peak_mb": max((run.get("children_peak_rss_mb", 0) for run in runs), default=None),
         "cpu_seconds": median([run.get("jvm_cpu_s", 0) + run.get("children_cpu_s", 0) for run in runs]),
         "output_mb": round(max(run.get("output_bytes", 0) for run in runs) / 2**20, 1),
-        "note": r.get("note"),
+        "note": " ".join(x for x in (r.get("note"), NOTES.get(rid)) if x) or None,
         "machine": r["machine"],
     }
 
@@ -93,8 +106,8 @@ def main():
     measured = [e for e in entries if e["status"] == "measured"]
     machine = measured[0]["machine"] if measured else None
     data = {
-        "world": {"chunks": CHUNKS, "regions": 196, "size": "1.4 GB",
-                  "description": "Overworld, seed \"vibemap\", pregenerated with Chunky to a 3,072-block radius"},
+        "world": {"chunks": CHUNKS, "regions": 49, "size": "445 MB",
+                  "description": "Overworld, seed \"vibemap\", a 3,584-block square around spawn (the central 7×7 regions of a world pregenerated with Chunky)"},
         "server": measured[0]["server"] if measured else "Paper 26.3",
         "machine": machine,
         "renderers": entries,

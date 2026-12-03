@@ -50,7 +50,7 @@ RENDERERS = {
     },
     "bluemap": {
         "jar": JARS / "bluemap" / "bluemap-5.30-paper.jar", "version": "BlueMap 5.30",
-        "data": ["BlueMap"], "output": ["BlueMap/web/maps"],
+        "data": ["BlueMap"], "output": ["../bluemap/web/maps"],  # BlueMap writes to server/bluemap
         "ready": re.compile(r"Done \("),
         # BlueMap starts updating every map on boot: cancel that, then time a forced update.
         "after_ready": ["bluemap tasks cancel all"],
@@ -71,8 +71,21 @@ RENDERERS = {
         "done": re.compile(r"Full render of maps? .*of 'world' completed", re.I),
         "settle_after_ready": 10,
     },
+    "pl3xmap": {
+        "jar": JARS / "pl3xmap" / "Pl3xMap-26.3-557.jar", "version": "Pl3xMap 26.3-557",
+        "data": ["Pl3xMap"], "output": ["Pl3xMap/web/tiles"],
+        "ready": re.compile(r"Done \("),
+        # Pl3xMap renders the whole world by itself on boot (about 10 s here): let that finish, then
+        # time a forced full render. It logs nothing when done, so "map status" is polled every
+        # 0.25 s; the finish is therefore known to within a quarter second.
+        "start_cmd": "map fullrender world",
+        "poll_cmd": "map status", "poll_interval": 0.25,
+        "busy": re.compile(r"Actively running renderers|chk: \d+/", re.I),
+        "done": re.compile(r"Renderers are idle", re.I),
+        "settle_after_ready": 60,
+    },
 }
-KNOWN_JARS = re.compile(r"(?i)^(vibemap|squaremap|bluemap|dynmap).*\.jar$")
+KNOWN_JARS = re.compile(r"(?i)^(vibemap|squaremap|bluemap|dynmap|pl3xmap).*\.jar$")
 
 
 def stage_plugins(name: str) -> None:
@@ -120,7 +133,8 @@ class Server:
                 continue
             if on_line:
                 on_line(t, line)
-            if pattern.search(line):
+            # Match on the text without colour codes: some plugins colour single words.
+            if pattern.search(ANSI_RE.sub("", line)):
                 return t, line
         raise TimeoutError(pattern.pattern)
 
@@ -158,6 +172,17 @@ class Sampler:
             except psutil.Error:
                 pass
             self._stop.wait(1.0)
+
+    def cpu_now(self) -> tuple[float, float]:
+        """User+system CPU seconds of the JVM and of its children, read right now."""
+        jvm = sum(self.root.cpu_times()[:2])
+        kids = 0.0
+        for p in self.root.children(recursive=True):
+            try:
+                kids += sum(p.cpu_times()[:2])
+            except psutil.Error:
+                pass
+        return jvm, kids
 
     def window(self, t0: float, t1: float) -> dict:
         rows = [s for s in self.samples if t0 - 1.5 <= s["t"] <= t1 + 1.5]
@@ -297,7 +322,7 @@ def run(name: str, runs: int, max_minutes: float, args):
     srv = Server(RESULTS / f"{date}-{name}.raw")
     sampler = Sampler(srv.proc.pid)
     result = {"renderer": cfg["version"], "server": server_version(), "jvm": " ".join(JVM[:3]),
-              "world": "bench world: seed vibemap, 196 regions, 148,225 chunks, 1.4 GB",
+              "world": "bench world: seed vibemap, central 7x7 regions, 49 regions, 50,176 chunks, 445 MB",
               "date": date, "machine": machine(), "command": cfg["start_cmd"], "runs": []}
     try:
         srv.wait_for(cfg["ready"], 1800)
@@ -330,13 +355,14 @@ def run(name: str, runs: int, max_minutes: float, args):
             idle = wait_until_idle(srv.proc.pid)
             print(f"idle: {idle}", flush=True)
             threading.Thread(target=poll_spark, daemon=True).start()
+            cpu0 = sampler.cpu_now()
             t0 = srv.send(cfg["start_cmd"])
             timeout = max_minutes * 60 * 1.5 + 600
             if cfg.get("poll_cmd"):
                 stop_poll = threading.Event()
 
                 def poll_status():
-                    while not stop_poll.wait(2):
+                    while not stop_poll.wait(cfg.get("poll_interval", 2)):
                         srv.send(cfg["poll_cmd"])
 
                 threading.Thread(target=poll_status, daemon=True).start()
@@ -345,9 +371,12 @@ def run(name: str, runs: int, max_minutes: float, args):
                 stop_poll.set()
             else:
                 t1, line = srv.wait_for(cfg["done"], timeout, on_line)
+            cpu1 = sampler.cpu_now()
             stop_ticks.set()
             secs = t1 - t0
+            time.sleep(1.5)  # let the 1 Hz memory sampler record a reading after the finish
             run_row = {"seconds": round(secs, 2), "idle_before": idle, "finish_line": line.strip()[-200:], **sampler.window(t0, t1),
+                       "jvm_cpu_s": round(cpu1[0] - cpu0[0], 2), "children_cpu_s": round(cpu1[1] - cpu0[1], 2),
                        "output_bytes": dir_size(cfg["output"]), "tick_samples": ticks[:400]}
             result["runs"].append(run_row)
             print(f"{name} run {i + 1}: {secs:.2f} s", flush=True)

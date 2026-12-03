@@ -1,0 +1,63 @@
+{
+  "renderer": "squaremap 1.4.4",
+  "server": "Paper 26.3",
+  "jvm": "java -Xms4G -Xmx4G",
+  "world": "bench world: seed vibemap, central 7x7 regions, 49 regions, 50,176 chunks, 445 MB",
+  "date": "2026-12-03",
+  "machine": {
+    "cpu": "AMD Ryzen 5 5600 6-Core Processor",
+    "logical_cores": 12,
+    "physical_cores": 6,
+    "ram_gb": 16,
+    "os": "Windows-11-10.0.26300-SP0"
+  },
+  "command": "squaremap fullrender minecraft:overworld",
+  "runs": [
+    {
+      "seconds": 4.73,
+      "idle_before": {
+        "other_cpu_pct": 3.6,
+        "net_bytes_per_s": 1495,
+        "seconds": 60
+      },
+      "finish_line": "[03:20:37 INFO]: [squaremap] Finished rendering map for minecraft:overworld",
+      "jvm_peak_rss_mb": 3568,
+      "children_peak_rss_mb": 0,
+      "jvm_cpu_s": 40.27,
+      "children_cpu_s": 0.0,
+      "output_bytes": 12658537,
+      "tick_samples": []
+    },
+    {
+      "seconds": 3.92,
+      "idle_before": {
+        "other_cpu_pct": 3.8,
+        "net_bytes_per_s": 1664,
+        "seconds": 60
+      },
+      "finish_line": "[03:22:03 INFO]: [squaremap] Finished rendering map for minecraft:overworld",
+      "jvm_peak_rss_mb": 3569,
+      "children_peak_rss_mb": 0,
+      "jvm_cpu_s": 29.95,
+      "children_cpu_s": 0.0,
+      "output_bytes": 12658537,
+      "tick_samples": []
+    },
+    {
+      "seconds": 3.91,
+      "idle_before": {
+        "other_cpu_pct": 3.3,
+        "net_bytes_per_s": 1412,
+        "seconds": 60
+      },
+      "finish_line": "[03:23:28 INFO]: [squaremap] Finished rendering map for minecraft:overworld",
+      "jvm_peak_rss_mb": 3576,
+      "children_peak_rss_mb": 0,
+      "jvm_cpu_s": 29.44,
+      "children_cpu_s": 0.0,
+      "output_bytes": 12658537,
+      "tick_samples": []
+    }
+  ],
+  "median_seconds": 3.92
+}

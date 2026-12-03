@@ -1,7 +1,7 @@
 // Benchmarks page: everything is drawn from data/benchmarks.json (written by bench/summarize.py).
 // Renderers without results are shown as pending; nothing is estimated.
 
-const COLORS = { vibemap: '#34d562', squaremap: '#4aa8ff', bluemap: '#7c9cff', dynmap: '#ffb224' };
+const COLORS = { vibemap: '#34d562', squaremap: '#4aa8ff', pl3xmap: '#c084fc', bluemap: '#7c9cff', dynmap: '#ffb224' };
 const LOG_MIN = 2, LOG_MAX = 5;   // dial range: 100 to 100,000 chunks/s
 const CX = 120, CY = 122, R = 96, START = 150, SWEEP = 240;
 
@@ -83,6 +83,7 @@ function bars(rs) {
     track.append(fill, el('span', 'bar-value', fmtTime(r.median_seconds) + runs));
     row.append(label, track);
     box.append(row);
+    if (r.note) box.append(el('p', 'bar-note faint', r.note));
   }
   const go = () => box.querySelectorAll('.bar-fill').forEach(f => { f.style.width = f.dataset.w + '%'; });
   if (!('IntersectionObserver' in window)) return go();

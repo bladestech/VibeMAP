@@ -1,12 +1,18 @@
 {
   "world": {
-    "chunks": 148225,
-    "regions": 196,
-    "size": "1.4 GB",
-    "description": "Overworld, seed \"vibemap\", pregenerated with Chunky to a 3,072-block radius"
+    "chunks": 50176,
+    "regions": 49,
+    "size": "445 MB",
+    "description": "Overworld, seed \"vibemap\", a 3,584-block square around spawn (the central 7\u00d77 regions of a world pregenerated with Chunky)"
   },
   "server": "Paper 26.3",
-  "machine": null,
+  "machine": {
+    "cpu": "AMD Ryzen 5 5600 6-Core Processor",
+    "logical_cores": 12,
+    "physical_cores": 6,
+    "ram_gb": 16,
+    "os": "Windows-11-10.0.26300-SP0"
+  },
   "renderers": [
     {
       "id": "vibemap",
@@ -15,7 +21,33 @@
       "produces": "Top-down 2D map with texture-realistic colours and biome blending, 7 zoom levels (WebP), plus height tiles for the 3D view and relief shading",
       "where": "A native daemon outside the server process reads the region files",
       "threads": "All cores (12 here)",
-      "status": "pending"
+      "status": "measured",
+      "version": "VibeMAP 0.3.1",
+      "recorded": "2026-12-03",
+      "server": "Paper 26.3",
+      "command": "vibemap render world",
+      "runs_seconds": [
+        0.7,
+        0.75,
+        0.7
+      ],
+      "median_seconds": 0.7,
+      "chunks_per_second": 71680,
+      "tick_p95_ms": null,
+      "tick_max_ms": null,
+      "tick_median_ms": null,
+      "jvm_peak_mb": 2085,
+      "daemon_peak_mb": 593,
+      "cpu_seconds": 5.24,
+      "output_mb": 27.5,
+      "note": null,
+      "machine": {
+        "cpu": "AMD Ryzen 5 5600 6-Core Processor",
+        "logical_cores": 12,
+        "physical_cores": 6,
+        "ram_gb": 16,
+        "os": "Windows-11-10.0.26300-SP0"
+      }
     },
     {
       "id": "squaremap",
@@ -24,7 +56,68 @@
       "produces": "Top-down 2D map in the vanilla map style with biome blending, 4 zoom levels (PNG)",
       "where": "Inside the server JVM, through Paper's chunk system",
       "threads": "Default (scales with cores)",
-      "status": "pending"
+      "status": "measured",
+      "version": "squaremap 1.4.4",
+      "recorded": "2026-12-03",
+      "server": "Paper 26.3",
+      "command": "squaremap fullrender minecraft:overworld",
+      "runs_seconds": [
+        4.73,
+        3.92,
+        3.91
+      ],
+      "median_seconds": 3.92,
+      "chunks_per_second": 12800,
+      "tick_p95_ms": null,
+      "tick_max_ms": null,
+      "tick_median_ms": null,
+      "jvm_peak_mb": 3576,
+      "daemon_peak_mb": 0,
+      "cpu_seconds": 29.95,
+      "output_mb": 12.1,
+      "note": null,
+      "machine": {
+        "cpu": "AMD Ryzen 5 5600 6-Core Processor",
+        "logical_cores": 12,
+        "physical_cores": 6,
+        "ram_gb": 16,
+        "os": "Windows-11-10.0.26300-SP0"
+      }
+    },
+    {
+      "id": "pl3xmap",
+      "name": "Pl3xMap",
+      "url": "https://github.com/granny/Pl3xMap",
+      "produces": "Top-down 2D map (vintage_story renderer, the default) with biome blending and translucent water, 4 zoom levels (PNG)",
+      "where": "Inside the server JVM",
+      "threads": "Half the CPU threads (6 here, default)",
+      "status": "measured",
+      "version": "Pl3xMap 26.3-557",
+      "recorded": "2026-12-03",
+      "server": "Paper 26.3",
+      "command": "map fullrender world",
+      "runs_seconds": [
+        14.3,
+        12.73,
+        13.01
+      ],
+      "median_seconds": 13.01,
+      "chunks_per_second": 3857,
+      "tick_p95_ms": 3.5,
+      "tick_max_ms": 7.1,
+      "tick_median_ms": 0.1,
+      "jvm_peak_mb": 4540,
+      "daemon_peak_mb": 0,
+      "cpu_seconds": 61.48,
+      "output_mb": 17.6,
+      "note": "Each run spent 4 to 5.5 s after the command before Pl3xMap touched the first chunk; the rendering itself took about 8.4 s. Both are part of the time an admin waits.",
+      "machine": {
+        "cpu": "AMD Ryzen 5 5600 6-Core Processor",
+        "logical_cores": 12,
+        "physical_cores": 6,
+        "ram_gb": 16,
+        "os": "Windows-11-10.0.26300-SP0"
+      }
     },
     {
       "id": "bluemap",
@@ -33,15 +126,6 @@
       "produces": "Full 3D models of the terrain (hires tiles) plus lowres tiles for distant views; perspective, flat and free-flight views",
       "where": "Inside the server JVM, reading region files itself",
       "threads": "2 render threads (default)",
-      "status": "pending"
-    },
-    {
-      "id": "dynmap",
-      "name": "dynmap",
-      "url": "https://github.com/webbukkit/dynmap",
-      "produces": "Three maps per world by default: flat (top-down), surface (isometric 3D-style) and cave, each with its own zoom levels",
-      "where": "Inside the server JVM",
-      "threads": "Default (full renders use few threads unless parallelrendercnt is set)",
       "status": "pending"
     }
   ]

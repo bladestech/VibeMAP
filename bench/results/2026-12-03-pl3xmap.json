@@ -1,0 +1,87 @@
+{
+  "renderer": "Pl3xMap 26.3-557",
+  "server": "Paper 26.3",
+  "jvm": "java -Xms4G -Xmx4G",
+  "world": "bench world: seed vibemap, central 7x7 regions, 49 regions, 50,176 chunks, 445 MB",
+  "date": "2026-12-03",
+  "machine": {
+    "cpu": "AMD Ryzen 5 5600 6-Core Processor",
+    "logical_cores": 12,
+    "physical_cores": 6,
+    "ram_gb": 16,
+    "os": "Windows-11-10.0.26300-SP0"
+  },
+  "command": "map fullrender world",
+  "runs": [
+    {
+      "seconds": 14.3,
+      "idle_before": {
+        "other_cpu_pct": 7.3,
+        "net_bytes_per_s": 1777,
+        "seconds": 60
+      },
+      "finish_line": "[03:26:13 INFO]: \u001b[38;5;7mRenderers are \u001b[38;5;15midle\u001b[0m",
+      "jvm_peak_rss_mb": 4526,
+      "children_peak_rss_mb": 0,
+      "jvm_cpu_s": 61.16,
+      "children_cpu_s": 0.0,
+      "output_bytes": 18403518,
+      "tick_samples": [
+        [
+          10.0,
+          0.0,
+          0.1,
+          3.5,
+          7.1
+        ]
+      ]
+    },
+    {
+      "seconds": 12.73,
+      "idle_before": {
+        "other_cpu_pct": 6.9,
+        "net_bytes_per_s": 1541,
+        "seconds": 60
+      },
+      "finish_line": "[03:27:47 INFO]: \u001b[38;5;7mRenderers are \u001b[38;5;15midle\u001b[0m",
+      "jvm_peak_rss_mb": 4535,
+      "children_peak_rss_mb": 0,
+      "jvm_cpu_s": 61.48,
+      "children_cpu_s": 0.0,
+      "output_bytes": 18403518,
+      "tick_samples": [
+        [
+          10.0,
+          0.0,
+          0.1,
+          2.4,
+          3.9
+        ]
+      ]
+    },
+    {
+      "seconds": 13.01,
+      "idle_before": {
+        "other_cpu_pct": 7.0,
+        "net_bytes_per_s": 1583,
+        "seconds": 60
+      },
+      "finish_line": "[03:29:22 INFO]: \u001b[38;5;7mRenderers are \u001b[38;5;15midle\u001b[0m",
+      "jvm_peak_rss_mb": 4540,
+      "children_peak_rss_mb": 0,
+      "jvm_cpu_s": 64.41,
+      "children_cpu_s": 0.0,
+      "output_bytes": 18403519,
+      "tick_samples": [
+        [
+          10.0,
+          0.0,
+          0.1,
+          2.1,
+          3.4
+        ]
+      ]
+    }
+  ],
+  "median_seconds": 13.01
+}
