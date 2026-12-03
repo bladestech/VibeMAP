@@ -252,3 +252,102 @@ fn paused_pass_holds_until_resumed() {
     assert_eq!(report.chunks_rendered, 2);
     assert!(tile_path(&out, "world", 0, 0, 0, "webp").exists());
 }
+
+/// Collects relative path -> exact file bytes for every file under `root`.
+fn snapshot_dir(root: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.is_file() {
+                let rel = p.strip_prefix(root).unwrap().to_path_buf();
+                out.insert(rel, std::fs::read(&p).unwrap());
+            }
+        }
+    }
+    out
+}
+
+/// Full and incremental multi-region renders (including negative coords, cross-region shading and
+/// empty regions) must produce byte-identical colour and height tiles across thread counts and
+/// match the disk-based reference pyramid (`rebuild_ancestors`).
+#[test]
+fn full_render_is_byte_identical_across_threads_and_reference_pyramid() {
+    let t = TempDir::new("byte-ident");
+    let region_dir = t.path().join("world").join("region");
+
+    // 9 regions spanning negative and positive coords, with north-south neighbours for shading.
+    let specs: [(i32, i32, i32); 9] = [
+        (-2, -2, 1), (-1, -2, 2), (0, -2, 3),
+        (-2, -1, 2), (-1, -1, 1), (0, -1, 4),
+        (0, 0, 2),   (1, 0, 3),   (2, 1, 1),
+    ];
+    for &(rx, rz, height_secs) in &specs {
+        let mut chunks = Vec::new();
+        for lz in [0u32, 1, 15, 31] {
+            for lx in [0u32, 1, 16, 31] {
+                let secs = ((lx as i32 + lz as i32 + height_secs) % 4) + 1;
+                chunks.push(chunk_tall(lx, lz, 100, rx, rz, secs));
+            }
+        }
+        write_region(&region_dir, rx, rz, &chunks);
+    }
+    // Also an empty region file (present in directory, zero chunks).
+    write_region(&region_dir, -3, 0, &[]);
+
+    let max_lod = 3;
+    let out_1t = t.path().join("out-1t");
+    let out_4t = t.path().join("out-4t");
+    let out_ref = t.path().join("out-ref");
+    let pal = Arc::new(Palette::builtin());
+
+    let e1 = Engine::new(pal.clone(), RenderOptions::default(), Format::WebpLossless, max_lod, out_1t.clone(), 1).unwrap();
+    let e4 = Engine::new(pal.clone(), RenderOptions::default(), Format::WebpLossless, max_lod, out_4t.clone(), 4).unwrap();
+
+    let mut s1 = RenderState::empty(RenderState::state_path(&out_1t, "world"));
+    let mut s4 = RenderState::empty(RenderState::state_path(&out_4t, "world"));
+    let r1 = pass(&e1, &region_dir, &mut s1, true);
+    let r4 = pass(&e4, &region_dir, &mut s4, true);
+
+    assert_eq!(r1.regions_total, r4.regions_total);
+    assert_eq!(r1.regions_rendered, r4.regions_rendered);
+    assert_eq!(r1.chunks_rendered, r4.chunks_rendered);
+    assert_eq!(r1.bytes_written, r4.bytes_written);
+    assert_eq!(r1.height_bytes, r4.height_bytes);
+
+    let snap_1t = snapshot_dir(&out_1t.join("tiles"));
+    let snap_4t = snapshot_dir(&out_4t.join("tiles"));
+    assert!(!snap_1t.is_empty());
+    assert_eq!(snap_1t.keys().collect::<Vec<_>>(), snap_4t.keys().collect::<Vec<_>>());
+    for (k, v1) in &snap_1t {
+        assert_eq!(v1, &snap_4t[k], "tile bytes differ between 1t and 4t at {}", k.display());
+    }
+
+    // Build reference pyramid from lod-0 tiles using disk-based `rebuild_ancestors`.
+    let lod0_src = out_1t.join("tiles").join("world").join("0");
+    let lod0_dst = out_ref.join("tiles").join("world").join("0");
+    std::fs::create_dir_all(&lod0_dst).unwrap();
+    for entry in std::fs::read_dir(&lod0_src).unwrap().flatten() {
+        std::fs::copy(entry.path(), lod0_dst.join(entry.file_name())).unwrap();
+    }
+    let all_coords: Vec<(i32, i32)> = specs.iter().map(|&(rx, rz, _)| (rx, rz)).chain(std::iter::once((-3, 0))).collect();
+    vibemap_render::pyramid::rebuild_ancestors(&out_ref, "world", &all_coords, max_lod, Format::WebpLossless).unwrap();
+
+    let snap_ref = snapshot_dir(&out_ref.join("tiles"));
+    assert_eq!(snap_1t.keys().collect::<Vec<_>>(), snap_ref.keys().collect::<Vec<_>>());
+    for (k, v1) in &snap_1t {
+        assert_eq!(v1, &snap_ref[k], "tile bytes differ from disk reference at {}", k.display());
+    }
+
+    // Incremental update: modify one chunk in two regions and verify 1t == 4t byte-for-byte.
+    write_region(&region_dir, -1, -1, &[chunk_tall(0, 0, 200, -1, -1, 5), chunk_tall(1, 0, 100, -1, -1, 2)]);
+    write_region(&region_dir, 1, 0, &[chunk_tall(16, 15, 200, 1, 0, 6)]);
+    let r1_inc = pass(&e1, &region_dir, &mut s1, false);
+    let r4_inc = pass(&e4, &region_dir, &mut s4, false);
+    assert_eq!(r1_inc.chunks_rendered, r4_inc.chunks_rendered);
+    assert_eq!(snapshot_dir(&out_1t.join("tiles")), snapshot_dir(&out_4t.join("tiles")));
+}

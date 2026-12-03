@@ -5,13 +5,76 @@
 
 use crate::encode::{read_height_tile, read_tile, write_height_tile, write_tile, Format};
 use crate::{height_tile_path, tile_path, HeightImage, Image, Result, TILE_SIZE};
+use std::cell::RefCell;
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
+
+thread_local! {
+    /// Reused 512×512 parent buffers for `rebuild_parent*_from_slots` so parent builds avoid
+    /// allocating and zero-filling 1.5 MiB on every tile.
+    static PARENT_IMG: RefCell<Image> = RefCell::new(Image::tile());
+    static PARENT_HIMG: RefCell<HeightImage> = RefCell::new(HeightImage::tile());
+}
+
+/// Fill `dst` (512×512) with up to four 256×256 quarters, zeroing only missing quadrants.
+fn compose_into(quarters: [Option<&Image>; 4], dst: &mut Image) {
+    let (q, dst_w) = (QUARTER_SIZE as usize, TILE_SIZE as usize);
+    let row_bytes = q * 4;
+    for (i, quarter) in quarters.into_iter().enumerate() {
+        let (ox, oz) = ((i % 2) * q, (i / 2) * q);
+        match quarter {
+            Some(src) if src.width == QUARTER_SIZE && src.height == QUARTER_SIZE && src.rgba.len() == q * q * 4 => {
+                for y in 0..q {
+                    let s = &src.rgba[y * row_bytes..(y + 1) * row_bytes];
+                    let d = ((oz + y) * dst_w + ox) * 4;
+                    dst.rgba[d..d + row_bytes].copy_from_slice(s);
+                }
+            }
+            _ => {
+                for y in 0..q {
+                    let d = ((oz + y) * dst_w + ox) * 4;
+                    dst.rgba[d..d + row_bytes].fill(0);
+                }
+            }
+        }
+    }
+}
+
+/// Fill `dst` (512×512) with up to four 256×256 height quarters, zeroing only missing quadrants.
+fn compose_heights_into(quarters: [Option<&HeightImage>; 4], dst: &mut HeightImage) {
+    let (q, dst_w) = (QUARTER_SIZE as usize, TILE_SIZE as usize);
+    for (i, quarter) in quarters.into_iter().enumerate() {
+        let (ox, oz) = ((i % 2) * q, (i / 2) * q);
+        match quarter {
+            Some(src) if src.width == QUARTER_SIZE && src.height == QUARTER_SIZE && src.data.len() == q * q => {
+                for y in 0..q {
+                    let d = (oz + y) * dst_w + ox;
+                    dst.data[d..d + q].copy_from_slice(&src.data[y * q..(y + 1) * q]);
+                }
+            }
+            _ => {
+                for y in 0..q {
+                    let d = (oz + y) * dst_w + ox;
+                    dst.data[d..d + q].fill(0);
+                }
+            }
+        }
+    }
+}
 
 /// Average the non-transparent pixels among `p` (alpha = mean alpha of those pixels).
 /// Returns fully transparent if none of them are visible.
 #[inline]
 fn average_visible(p: [[u8; 4]; 4]) -> [u8; 4] {
+    // Fast path: all four pixels are visible (the overwhelming common case on terrain).
+    if p[0][3] != 0 && p[1][3] != 0 && p[2][3] != 0 && p[3][3] != 0 {
+        return [
+            ((u32::from(p[0][0]) + u32::from(p[1][0]) + u32::from(p[2][0]) + u32::from(p[3][0]) + 2) >> 2) as u8,
+            ((u32::from(p[0][1]) + u32::from(p[1][1]) + u32::from(p[2][1]) + u32::from(p[3][1]) + 2) >> 2) as u8,
+            ((u32::from(p[0][2]) + u32::from(p[1][2]) + u32::from(p[2][2]) + u32::from(p[3][2]) + 2) >> 2) as u8,
+            ((u32::from(p[0][3]) + u32::from(p[1][3]) + u32::from(p[2][3]) + u32::from(p[3][3]) + 2) >> 2) as u8,
+        ];
+    }
     let mut sum = [0u32; 4];
     let mut n = 0u32;
     for q in p {
@@ -119,6 +182,9 @@ pub fn has_visible(img: &Image) -> bool {
 /// "no data" and a single visible sample is never diluted by its empty neighbours.
 #[inline]
 fn mean_nonzero(p: [u16; 4]) -> u16 {
+    if p[0] != 0 && p[1] != 0 && p[2] != 0 && p[3] != 0 {
+        return ((u32::from(p[0]) + u32::from(p[1]) + u32::from(p[2]) + u32::from(p[3]) + 2) >> 2) as u16;
+    }
     let mut sum = 0u32;
     let mut n = 0u32;
     for v in p {
@@ -255,6 +321,87 @@ pub fn rebuild_parent_height(
         }
     }
     Ok(None)
+}
+
+/// Like [`rebuild_parent`], taking the four child quarters directly (NW, NE, SW, SE) plus a
+/// 4-bit `known_mask` indicating which children were produced in this pass. A known child whose
+/// slot is `None` is empty/transparent and does not touch disk; an unknown child (bit 0) is read
+/// from disk as in [`rebuild_parent`].
+#[allow(clippy::too_many_arguments)]
+pub fn rebuild_parent_from_slots(
+    out: &Path,
+    world: &str,
+    lod: u32,
+    (px, pz): (i32, i32),
+    slots: [Option<&Image>; 4],
+    known_mask: u8,
+    fmt: Format,
+    keep_quarter: bool,
+) -> Result<Option<Image>> {
+    let mut loaded: [Option<Image>; 4] = [None, None, None, None];
+    for (i, slot) in loaded.iter_mut().enumerate() {
+        if (known_mask & (1 << i)) == 0 {
+            let cx = px * 2 + (i % 2) as i32;
+            let cz = pz * 2 + (i / 2) as i32;
+            let path = tile_path(out, world, lod - 1, cx, cz, fmt.ext());
+            *slot = read_tile(&path, fmt)?
+                .filter(|t| t.width == TILE_SIZE && t.height == TILE_SIZE)
+                .map(|t| downscale_half(&t));
+        }
+    }
+    let refs: [Option<&Image>; 4] = std::array::from_fn(|i| {
+        if (known_mask & (1 << i)) != 0 { slots[i] } else { loaded[i].as_ref() }
+    });
+    PARENT_IMG.with(|cell| {
+        let mut parent_img = cell.borrow_mut();
+        compose_into(refs, &mut parent_img);
+        write_tile(&tile_path(out, world, lod, px, pz, fmt.ext()), &parent_img, fmt)?;
+        if keep_quarter {
+            let q = downscale_half(&parent_img);
+            if has_visible(&q) {
+                return Ok(Some(q));
+            }
+        }
+        Ok(None)
+    })
+}
+
+/// Height counterpart of [`rebuild_parent_from_slots`].
+pub fn rebuild_parent_height_from_slots(
+    out: &Path,
+    world: &str,
+    lod: u32,
+    (px, pz): (i32, i32),
+    slots: [Option<&HeightImage>; 4],
+    known_mask: u8,
+    keep_quarter: bool,
+) -> Result<Option<HeightImage>> {
+    let mut loaded: [Option<HeightImage>; 4] = [None, None, None, None];
+    for (i, slot) in loaded.iter_mut().enumerate() {
+        if (known_mask & (1 << i)) == 0 {
+            let cx = px * 2 + (i % 2) as i32;
+            let cz = pz * 2 + (i / 2) as i32;
+            let path = height_tile_path(out, world, lod - 1, cx, cz);
+            *slot = read_height_tile(&path)?
+                .filter(|t| t.width == TILE_SIZE && t.height == TILE_SIZE)
+                .map(|t| downscale_half_height(&t));
+        }
+    }
+    let refs: [Option<&HeightImage>; 4] = std::array::from_fn(|i| {
+        if (known_mask & (1 << i)) != 0 { slots[i] } else { loaded[i].as_ref() }
+    });
+    PARENT_HIMG.with(|cell| {
+        let mut parent_img = cell.borrow_mut();
+        compose_heights_into(refs, &mut parent_img);
+        write_height_tile(&height_tile_path(out, world, lod, px, pz), &parent_img)?;
+        if keep_quarter {
+            let q = downscale_half_height(&parent_img);
+            if has_height(&q) {
+                return Ok(Some(q));
+            }
+        }
+        Ok(None)
+    })
 }
 
 /// Rebuild lod 1..=max_lod tiles that are ancestors of the given lod-0 tiles, colour and height

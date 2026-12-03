@@ -12,13 +12,16 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use vibemap_anvil::{Region, RegionPos, list_regions};
 use vibemap_palette::{Palette, PaletteFile};
-use vibemap_render::encode::{Format, read_height_tile, read_tile, remove_tile, write_height_tile, write_tile};
+use vibemap_render::encode::{
+    Format, read_height_tile, read_tile, remove_tile, write_height_tile_counted, write_tile_counted,
+};
 use vibemap_render::pyramid::{
-    self, downscale_half, downscale_half_height, has_height, has_visible, rebuild_parent, rebuild_parent_height,
+    self, downscale_half, downscale_half_height, has_height, has_visible, rebuild_parent, rebuild_parent_from_slots,
+    rebuild_parent_height, rebuild_parent_height_from_slots,
 };
 use vibemap_render::{HeightImage, Image, RegionRenderer, RenderOptions, TILE_SIZE, height_tile_path, tile_path};
 
@@ -111,11 +114,131 @@ impl RenderReport {
     }
 }
 
-/// Per-thread scratch: the renderer and a reusable tile buffer.
+/// Cached bottom-row (`z = 511`) heights of a rendered region, reused by the region to its south.
+type BorderHeights = [Option<i32>; 512];
+type NorthCache = Mutex<HashMap<(i32, i32), BorderHeights>>;
+
+/// Per-thread scratch: the renderer, reusable tile buffers and region file buffer.
 struct Worker {
     rr: RegionRenderer,
     tile: Image,
     htile: HeightImage,
+    region_buf: Vec<u8>,
+}
+
+/// Pending state of one parent tile in the streaming pyramid DAG.
+#[derive(Default)]
+struct ParentSlot {
+    /// Number of in-batch children still to finish before this parent can build.
+    remaining: u8,
+    /// Bit `i` (0..4) is set when child `i` was rendered in this pass (even if empty).
+    rendered_mask: u8,
+    quarters: [Option<Image>; 4],
+    hquarters: [Option<HeightImage>; 4],
+}
+
+/// Ancestor DAG for one batch: builds parent tiles eagerly on the rayon pool as soon as all
+/// in-batch children of a parent finish, overlapping pyramid work with the region render tail.
+struct PyramidDag {
+    target: u32,
+    nodes: HashMap<(u32, i32, i32), Mutex<ParentSlot>>,
+    err: Mutex<Option<vibemap_render::RenderError>>,
+}
+
+impl PyramidDag {
+    fn new(batch: &[(RegionPos, PathBuf)], target: u32) -> Self {
+        let mut nodes: HashMap<(u32, i32, i32), Mutex<ParentSlot>> = HashMap::new();
+        if target > 0 {
+            let mut level: HashSet<(i32, i32)> = batch.iter().map(|(p, _)| (p.x, p.z)).collect();
+            for lod in 1..=target {
+                let mut next = HashSet::new();
+                for &(cx, cz) in &level {
+                    let (px, pz) = pyramid::parent(cx, cz);
+                    next.insert((px, pz));
+                    nodes
+                        .entry((lod, px, pz))
+                        .or_insert_with(|| Mutex::new(ParentSlot::default()))
+                        .get_mut()
+                        .remaining += 1;
+                }
+                level = next;
+            }
+        }
+        Self { target, nodes, err: Mutex::new(None) }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn complete_child<'scope>(
+        &'scope self,
+        engine: &'scope Engine,
+        world: &'scope str,
+        scope: &rayon::Scope<'scope>,
+        mut lod: u32,
+        mut pos: (i32, i32),
+        mut rendered: bool,
+        mut quarter: Option<Image>,
+        mut hquarter: Option<HeightImage>,
+    ) {
+        while lod < self.target {
+            let next_lod = lod + 1;
+            let p = pyramid::parent(pos.0, pos.1);
+            let qi = (pos.0.rem_euclid(2) + pos.1.rem_euclid(2) * 2) as usize;
+            let ready = {
+                let mut slot = self.nodes[&(next_lod, p.0, p.1)].lock();
+                if rendered {
+                    slot.rendered_mask |= 1 << qi;
+                    slot.quarters[qi] = quarter;
+                    slot.hquarters[qi] = hquarter;
+                }
+                slot.remaining -= 1;
+                if slot.remaining == 0 {
+                    Some((
+                        slot.rendered_mask,
+                        std::mem::take(&mut slot.quarters),
+                        std::mem::take(&mut slot.hquarters),
+                    ))
+                } else {
+                    None
+                }
+            };
+            let Some((mask, qs, hqs)) = ready else { return };
+            if mask == 0 {
+                lod = next_lod;
+                pos = p;
+                rendered = false;
+                quarter = None;
+                hquarter = None;
+                continue;
+            }
+            scope.spawn(move |s| {
+                let keep = next_lod < self.target;
+                let q_refs = std::array::from_fn(|i| qs[i].as_ref());
+                let (c_res, h_res) = if engine.opts.heights {
+                    let hq_refs = std::array::from_fn(|i| hqs[i].as_ref());
+                    rayon::join(
+                        || rebuild_parent_from_slots(&engine.out_dir, world, next_lod, p, q_refs, mask, engine.format, keep),
+                        || rebuild_parent_height_from_slots(&engine.out_dir, world, next_lod, p, hq_refs, mask, keep),
+                    )
+                } else {
+                    (
+                        rebuild_parent_from_slots(&engine.out_dir, world, next_lod, p, q_refs, mask, engine.format, keep),
+                        Ok(None),
+                    )
+                };
+                match (c_res, h_res) {
+                    (Ok(q), Ok(hq)) => self.complete_child(engine, world, s, next_lod, p, true, q, hq),
+                    (Err(e), _) | (_, Err(e)) => {
+                        let mut err = self.err.lock();
+                        if err.is_none() {
+                            *err = Some(e);
+                        }
+                        self.complete_child(engine, world, s, next_lod, p, false, None, None);
+                    }
+                }
+            });
+            return;
+        }
+    }
 }
 
 /// What happened to one region.
@@ -204,6 +327,7 @@ impl Engine {
             rr: RegionRenderer::new(self.palette.clone(), self.opts.clone()),
             tile: Image::tile(),
             htile: HeightImage::tile(),
+            region_buf: Vec::new(),
         }
     }
 
@@ -278,27 +402,127 @@ impl Engine {
                     std::thread::sleep(std::time::Duration::from_millis(100));
                 }
                 let t = Instant::now();
-                let state_ref: &RenderState = state;
-                let outcomes: Vec<Outcome> = self.pool.install(|| {
-                    batch
-                        .par_iter()
-                        .map(|(pos, path)| {
-                            let mut w = self.take_worker();
-                            w.rr.set_ceiling(opts.ceiling);
-                            let o = self.process_region(&mut w, state_ref, world, region_dir, *pos, path, opts.force, opts.cancel);
-                            self.put_worker(w);
-                            done.fetch_add(1, Ordering::Relaxed);
-                            chunks_done.fetch_add(o.chunks, Ordering::Relaxed);
-                            o
-                        })
-                        .collect()
+                // Group regions by lod-2 (4×4) then lod-1 (2×2) parent, ordered largest total size
+                // first, and largest region first within each group. Heavy regions still start
+                // early while sibling regions finish together, unlocking lod-1 and lod-2 pyramid
+                // tiles continuously instead of leaving them for the tail.
+                let mut quad_size: HashMap<(i32, i32), u64> = HashMap::new();
+                let mut lod2_size: HashMap<(i32, i32), u64> = HashMap::new();
+                let sized: Vec<(u64, RegionPos, &Path)> = batch
+                    .iter()
+                    .map(|(pos, path)| {
+                        let sz = fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+                        let p1 = pyramid::parent(pos.x, pos.z);
+                        let p2 = pyramid::parent(p1.0, p1.1);
+                        *quad_size.entry(p1).or_default() += sz;
+                        *lod2_size.entry(p2).or_default() += sz;
+                        (sz, *pos, path.as_path())
+                    })
+                    .collect();
+                let mut ordered = sized;
+                ordered.sort_unstable_by(|a, b| {
+                    let pa1 = pyramid::parent(a.1.x, a.1.z);
+                    let pb1 = pyramid::parent(b.1.x, b.1.z);
+                    let pa2 = pyramid::parent(pa1.0, pa1.1);
+                    let pb2 = pyramid::parent(pb1.0, pb1.1);
+                    // Largest lod-2 group, then north-to-south lod-1 quads inside it, then
+                    // north-to-south regions inside each quad (maximises north-border cache hits
+                    // while keeping heavy quads first and unlocking pyramid tiles continuously).
+                    lod2_size[&pb2]
+                        .cmp(&lod2_size[&pa2])
+                        .then_with(|| pa2.cmp(&pb2))
+                        .then_with(|| pa1.1.cmp(&pb1.1))
+                        .then_with(|| quad_size[&pb1].cmp(&quad_size[&pa1]))
+                        .then_with(|| pa1.0.cmp(&pb1.0))
+                        .then_with(|| a.1.z.cmp(&b.1.z))
+                        .then_with(|| b.0.cmp(&a.0))
+                        .then_with(|| a.1.x.cmp(&b.1.x))
                 });
-                t_render += t.elapsed();
 
-                let mut changed = Vec::new();
-                let mut quarters = HashMap::new();
-                let mut hquarters = HashMap::new();
-                for mut o in outcomes {
+                let target = if batched { batch_lod } else { self.max_lod };
+                let dag = PyramidDag::new(batch, target);
+                let north_cache: NorthCache = Mutex::new(HashMap::with_capacity(ordered.len()));
+                let next_idx = AtomicUsize::new(0);
+                let regions_left = AtomicUsize::new(ordered.len());
+                let last_region_done: Mutex<Option<Instant>> = Mutex::new(None);
+                let outcomes: Mutex<Vec<Outcome>> = Mutex::new(Vec::with_capacity(ordered.len()));
+                let state_ref: &RenderState = state;
+                let ordered_ref = &ordered;
+                let dag_ref = &dag;
+                let north_cache_ref = &north_cache;
+                let outcomes_ref = &outcomes;
+                let next_ref = &next_idx;
+                let left_ref = &regions_left;
+                let last_done_ref = &last_region_done;
+                let done_ref = &done;
+                let chunks_ref = &chunks_done;
+                let cancel = opts.cancel;
+                let force = opts.force;
+                let ceiling = opts.ceiling;
+
+                let worker_count = self.threads.min(ordered.len());
+                self.pool.scope(|s| {
+                    for _ in 0..worker_count {
+                        s.spawn(move |s| {
+                            let mut w = self.take_worker();
+                            w.rr.set_ceiling(ceiling);
+                            loop {
+                                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                                if idx >= ordered_ref.len() {
+                                    break;
+                                }
+                                let (_, pos, path) = ordered_ref[idx];
+                                // Fan out only the final straggler regions (or small worlds with
+                                // fewer regions than threads) across idle rayon threads via strip
+                                // parallelism; while all threads have full regions, keep them on
+                                // the L3-friendly streaming renderer with zero extra allocations.
+                                let tail = (self.threads / 4).max(1);
+                                let parallel_strips = self.threads > 1
+                                    && (ordered_ref.len() < self.threads || ordered_ref.len() - idx <= tail);
+                                let mut o = self.process_region(
+                                    &mut w,
+                                    state_ref,
+                                    north_cache_ref,
+                                    world,
+                                    region_dir,
+                                    pos,
+                                    path,
+                                    force,
+                                    ceiling,
+                                    parallel_strips,
+                                    cancel,
+                                );
+                                done_ref.fetch_add(1, Ordering::Relaxed);
+                                chunks_ref.fetch_add(o.chunks, Ordering::Relaxed);
+                                let q = o.quarter.take();
+                                let hq = o.hquarter.take();
+                                let rendered = o.rendered;
+                                outcomes_ref.lock().push(o);
+                                if target > 0 {
+                                    dag_ref.complete_child(self, world, s, 0, (pos.x, pos.z), rendered, q, hq);
+                                }
+                                if left_ref.fetch_sub(1, Ordering::AcqRel) == 1 {
+                                    *last_done_ref.lock() = Some(Instant::now());
+                                }
+                            }
+                            self.put_worker(w);
+                        });
+                    }
+                });
+
+                let batch_end = Instant::now();
+                if let Some(region_end) = *last_region_done.lock() {
+                    t_render += region_end.saturating_duration_since(t);
+                    t_pyramid += batch_end.saturating_duration_since(region_end);
+                } else {
+                    t_render += batch_end.saturating_duration_since(t);
+                }
+
+                if let Some(e) = dag.err.into_inner() {
+                    tracing::warn!(world, error = %e, "rebuilding pyramid failed; lower zoom levels may be stale");
+                }
+
+                for o in outcomes.into_inner() {
                     report.cancelled |= o.cancelled;
                     report.chunks_rendered += o.chunks;
                     report.bytes_written += o.bytes;
@@ -309,22 +533,8 @@ impl Engine {
                     if o.rendered {
                         report.regions_rendered += 1;
                         report.changed.push(o.pos);
-                        changed.push(o.pos);
-                        if let Some(q) = o.quarter.take() {
-                            quarters.insert(o.pos, q);
-                        }
-                        if let Some(q) = o.hquarter.take() {
-                            hquarters.insert(o.pos, q);
-                        }
                     }
                 }
-
-                let t = Instant::now();
-                let target = if batched { batch_lod } else { self.max_lod };
-                if let Err(e) = self.rebuild_levels(world, 0, &changed, quarters, hquarters, target) {
-                    tracing::warn!(world, error = %e, "rebuilding pyramid failed; lower zoom levels may be stale");
-                }
-                t_pyramid += t.elapsed();
             }
 
             // Levels above the batch level, from disk. Only reached for batched passes.
@@ -367,11 +577,14 @@ impl Engine {
         &self,
         w: &mut Worker,
         state: &RenderState,
+        north_cache: &NorthCache,
         world: &str,
         region_dir: &Path,
         pos: RegionPos,
         path: &Path,
         force: bool,
+        ceiling: Option<i32>,
+        parallel_strips: bool,
         cancel: &AtomicBool,
     ) -> Outcome {
         let key = (pos.x, pos.z);
@@ -391,18 +604,25 @@ impl Engine {
             out.cancelled = true;
             return out;
         }
-        let region = match Region::open(path) {
-            Ok(r) => r,
-            Err(e) => {
-                tracing::warn!(file = %path.display(), error = %e, "skipping unreadable region");
-                return out;
-            }
-        };
-
         // `Some(stale)` = partial render of these chunks; `None` = full region render.
         let mut partial: Option<Vec<(u32, u32)>> = None;
-        if !force {
-            let stale = state.stale_chunks(&region);
+        let region = if force {
+            match Region::open_buffered(path, std::mem::take(&mut w.region_buf)) {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!(file = %path.display(), error = %e, "skipping unreadable region");
+                    return out;
+                }
+            }
+        } else {
+            let r = match Region::open(path) {
+                Ok(r) => r,
+                Err(e) => {
+                    tracing::warn!(file = %path.display(), error = %e, "skipping unreadable region");
+                    return out;
+                }
+            };
+            let stale = state.stale_chunks(&r);
             if stale.is_empty() {
                 return out;
             }
@@ -414,66 +634,45 @@ impl Engine {
             {
                 partial = Some(stale);
             }
-        }
+            if partial.as_deref().is_none_or(|l| l.len() > 64) {
+                match r.into_buffered(std::mem::take(&mut w.region_buf)) {
+                    Ok(br) => br,
+                    Err(e) => {
+                        tracing::warn!(file = %path.display(), error = %e, "skipping unreadable region");
+                        return out;
+                    }
+                }
+            } else {
+                r
+            }
+        };
+
+        let cached_north = if partial.is_none() && self.opts.shading {
+            north_cache.lock().get(&(pos.x, pos.z - 1)).copied()
+        } else {
+            None
+        };
 
         let t_render = Instant::now();
-        let result = match &partial {
-            Some(stale) => w.rr.render_region_with_heights(
+        let (result, south_border) = if parallel_strips && partial.is_none() {
+            let (n, south) = self.render_region_parallel(w, region_dir, &region, cached_north.as_ref(), ceiling, heights);
+            (Ok(n), Some(south))
+        } else {
+            let res = w.rr.render_opened_region_with_north(
                 region_dir,
-                pos.x,
-                pos.z,
-                Some(stale),
+                &region,
+                partial.as_deref(),
+                cached_north.as_ref(),
                 &mut w.tile,
                 heights.then_some(&mut w.htile),
-            ),
-            None => {
-                w.tile.rgba.fill(0);
-                w.rr.render_region_with_heights(region_dir, pos.x, pos.z, None, &mut w.tile, heights.then_some(&mut w.htile))
-            }
+            );
+            let south = if partial.is_none() && res.is_ok() { Some(w.rr.last_south_border()) } else { None };
+            (res, south)
         };
         RENDER_NS.fetch_add(t_render.elapsed().as_nanos() as u64, Ordering::Relaxed);
-        let chunks = match result {
-            Ok(n) => n,
-            Err(e) => {
-                tracing::warn!(file = %path.display(), error = %e, "region render failed");
-                return out;
-            }
-        };
-
-        let tile = tile_path(&self.out_dir, world, 0, pos.x, pos.z, self.format.ext());
-        if let Err(e) = write_tile(&tile, &w.tile, self.format) {
-            tracing::warn!(tile = %tile.display(), error = %e, "writing tile failed");
-            return out;
+        if let Some(south) = south_border {
+            north_cache.lock().insert(key, south);
         }
-        out.bytes = fs::metadata(&tile).map(|m| m.len()).unwrap_or(0);
-        if self.max_lod > 0 {
-            let q = downscale_half(&w.tile);
-            if has_visible(&q) {
-                out.quarter = Some(q);
-            }
-        }
-
-        // Height tile: written right after the colour tile, with the same deletion rule (no data
-        // = no file). With heights off, a leftover height tile is removed, since it would no longer
-        // match the colour tile and a later heights-on partial render would patch it.
-        let hpath = height_tile_path(&self.out_dir, world, 0, pos.x, pos.z);
-        if heights {
-            if let Err(e) = write_height_tile(&hpath, &w.htile) {
-                tracing::warn!(tile = %hpath.display(), error = %e, "writing height tile failed");
-                return out;
-            }
-            out.hbytes = fs::metadata(&hpath).map(|m| m.len()).unwrap_or(0);
-            if self.max_lod > 0 {
-                let q = downscale_half_height(&w.htile);
-                if has_height(&q) {
-                    out.hquarter = Some(q);
-                }
-            }
-        } else if let Err(e) = remove_tile(&hpath) {
-            tracing::warn!(tile = %hpath.display(), error = %e, "removing stale height tile failed");
-            return out;
-        }
-
         let stamps = match &partial {
             None => full_stamps(&region),
             Some(stale) => {
@@ -484,10 +683,179 @@ impl Engine {
                 s
             }
         };
+        let buf = region.into_buffer();
+        if buf.capacity() > 0 {
+            w.region_buf = buf;
+        }
+        let chunks = match result {
+            Ok(n) => n,
+            Err(e) => {
+                tracing::warn!(file = %path.display(), error = %e, "region render failed");
+                return out;
+            }
+        };
+
+        let tile = tile_path(&self.out_dir, world, 0, pos.x, pos.z, self.format.ext());
+        let hpath = height_tile_path(&self.out_dir, world, 0, pos.x, pos.z);
+        if parallel_strips && heights {
+            let tile_ref = &w.tile;
+            let htile_ref = &w.htile;
+            let (c_res, h_res) = rayon::join(
+                || -> vibemap_render::Result<(u64, Option<Image>)> {
+                    let n = write_tile_counted(&tile, tile_ref, self.format)?;
+                    let q = if self.max_lod > 0 && n > 0 {
+                        let q = downscale_half(tile_ref);
+                        has_visible(&q).then_some(q)
+                    } else {
+                        None
+                    };
+                    Ok((n, q))
+                },
+                || -> vibemap_render::Result<(u64, Option<HeightImage>)> {
+                    let n = write_height_tile_counted(&hpath, htile_ref)?;
+                    let q = if self.max_lod > 0 && n > 0 {
+                        let q = downscale_half_height(htile_ref);
+                        has_height(&q).then_some(q)
+                    } else {
+                        None
+                    };
+                    Ok((n, q))
+                },
+            );
+            match c_res {
+                Ok((n, q)) => {
+                    out.bytes = n;
+                    out.quarter = q;
+                }
+                Err(e) => {
+                    tracing::warn!(tile = %tile.display(), error = %e, "writing tile failed");
+                    return out;
+                }
+            }
+            match h_res {
+                Ok((n, q)) => {
+                    out.hbytes = n;
+                    out.hquarter = q;
+                }
+                Err(e) => {
+                    tracing::warn!(tile = %hpath.display(), error = %e, "writing height tile failed");
+                    return out;
+                }
+            }
+        } else {
+            match write_tile_counted(&tile, &w.tile, self.format) {
+                Ok(n) => out.bytes = n,
+                Err(e) => {
+                    tracing::warn!(tile = %tile.display(), error = %e, "writing tile failed");
+                    return out;
+                }
+            }
+            if self.max_lod > 0 && out.bytes > 0 {
+                let q = downscale_half(&w.tile);
+                if has_visible(&q) {
+                    out.quarter = Some(q);
+                }
+            }
+
+            // Height tile: written right after the colour tile, with the same deletion rule (no data
+            // = no file). With heights off, a leftover height tile is removed, since it would no longer
+            // match the colour tile and a later heights-on partial render would patch it.
+            if heights {
+                match write_height_tile_counted(&hpath, &w.htile) {
+                    Ok(n) => out.hbytes = n,
+                    Err(e) => {
+                        tracing::warn!(tile = %hpath.display(), error = %e, "writing height tile failed");
+                        return out;
+                    }
+                }
+                if self.max_lod > 0 && out.hbytes > 0 {
+                    let q = downscale_half_height(&w.htile);
+                    if has_height(&q) {
+                        out.hquarter = Some(q);
+                    }
+                }
+            } else if let Err(e) = remove_tile(&hpath) {
+                tracing::warn!(tile = %hpath.display(), error = %e, "removing stale height tile failed");
+                return out;
+            }
+        }
+
         out.chunks = chunks as u64;
         out.rendered = true;
         out.stamps = Some(stamps);
         out
+    }
+
+    /// Renders a full region in 8 parallel 4-chunk-row strips on the rayon pool, letting idle
+    /// threads steal strips during the tail of a batch (or on small worlds).
+    fn render_region_parallel(
+        &self,
+        w: &mut Worker,
+        region_dir: &Path,
+        region: &Region,
+        cached_north: Option<&[Option<i32>; 512]>,
+        ceiling: Option<i32>,
+        heights: bool,
+    ) -> (usize, [Option<i32>; 512]) {
+        const STRIPS: usize = 8;
+        const ROWS_PER_STRIP: usize = 32 / STRIPS;
+        const PIXELS_PER_STRIP: usize = ROWS_PER_STRIP * 16 * (TILE_SIZE as usize);
+
+        let pos = region.pos();
+        let (north, strips) = if let Some(cn) = cached_north {
+            let strips = (0..STRIPS)
+                .into_par_iter()
+                .map(|s| {
+                    let mut sw = self.take_worker();
+                    sw.rr.set_ceiling(ceiling);
+                    let data = sw.rr.render_strip(region, s * ROWS_PER_STRIP, (s + 1) * ROWS_PER_STRIP);
+                    self.put_worker(sw);
+                    data
+                })
+                .collect::<Vec<_>>();
+            (*cn, strips)
+        } else {
+            rayon::join(
+                || w.rr.load_north_border(region_dir, pos.x, pos.z),
+                || {
+                    (0..STRIPS)
+                        .into_par_iter()
+                        .map(|s| {
+                            let mut sw = self.take_worker();
+                            sw.rr.set_ceiling(ceiling);
+                            let data = sw.rr.render_strip(region, s * ROWS_PER_STRIP, (s + 1) * ROWS_PER_STRIP);
+                            self.put_worker(sw);
+                            data
+                        })
+                        .collect::<Vec<_>>()
+                },
+            )
+        };
+        let rendered: usize = strips.iter().map(|s| s.rendered).sum();
+        let min_y = strips.iter().rev().find_map(|s| s.min_y).unwrap_or(0);
+        let south_border = strips.last().map(|s| s.south_border()).unwrap_or([None; 512]);
+        let mut opts = self.opts.clone();
+        opts.ceiling = ceiling;
+
+        if heights {
+            w.tile
+                .rgba
+                .par_chunks_mut(PIXELS_PER_STRIP * 4)
+                .zip(w.htile.data.par_chunks_mut(PIXELS_PER_STRIP))
+                .enumerate()
+                .for_each(|(s, (t_slice, h_slice))| {
+                    RegionRenderer::finish_strip(&opts, &strips, s, &north, min_y, t_slice, Some(h_slice));
+                });
+        } else {
+            w.tile
+                .rgba
+                .par_chunks_mut(PIXELS_PER_STRIP * 4)
+                .enumerate()
+                .for_each(|(s, t_slice)| {
+                    RegionRenderer::finish_strip(&opts, &strips, s, &north, min_y, t_slice, None);
+                });
+        }
+        (rendered, south_border)
     }
 
     /// Load the existing lod-0 tile into the worker's buffer. False if it is missing or the
@@ -650,6 +1018,7 @@ pub fn tiles_for_lods(changed: &[(i32, i32)], max_lod: u32) -> Vec<(u32, i32, i3
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vibemap_render::encode::{write_height_tile, write_tile};
     use vibemap_render::pyramid::{self, has_visible, rebuild_ancestors};
 
     #[test]

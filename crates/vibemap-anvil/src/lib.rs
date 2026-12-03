@@ -196,15 +196,49 @@ impl Region {
     /// Much cheaper than per-chunk positioned reads when most chunks will be read. Reclaim the
     /// buffer with [`Region::into_buffer`].
     pub fn open_buffered(path: &Path, mut buf: Vec<u8>) -> Result<Self> {
-        let mut region = Self::open(path)?;
+        let name = path.file_name().and_then(|n| n.to_str()).ok_or(AnvilError::BadName)?;
+        let pos = RegionPos::from_file_name(name)?;
+        let mut file = File::open(path)?;
+        let hint = file.metadata().map(|m| m.len() as usize).unwrap_or(0);
         buf.clear();
-        // The header read may have moved the cursor (Windows seek_read does): rewind first.
-        // Read to EOF rather than the length at open: tolerate files growing meanwhile.
-        (&region.file).seek(io::SeekFrom::Start(0))?;
-        (&region.file).read_to_end(&mut buf)?;
-        region.len = buf.len() as u64;
-        region.mem = Some(buf);
-        Ok(region)
+        if buf.capacity() < hint {
+            buf.reserve(hint - buf.len());
+        }
+        file.read_to_end(&mut buf)?;
+        let len = buf.len() as u64;
+        let mut locations = [0u32; 1024];
+        let mut timestamps = [0u32; 1024];
+        if len == 0 {
+            return Ok(Self { pos, path: path.to_path_buf(), file, len, mem: Some(buf), locations, timestamps });
+        }
+        if len < HEADER_LEN as u64 {
+            return Err(AnvilError::TruncatedHeader);
+        }
+        for (i, slot) in locations.iter_mut().enumerate() {
+            *slot = be_u32_at(&buf, i * 4);
+        }
+        for (i, slot) in timestamps.iter_mut().enumerate() {
+            *slot = be_u32_at(&buf, SECTOR_LEN + i * 4);
+        }
+        Ok(Self { pos, path: path.to_path_buf(), file, len, mem: Some(buf), locations, timestamps })
+    }
+
+    /// Upgrade an already-opened [`Region`] to buffered mode by reading its file into `buf`
+    /// without reopening the path.
+    pub fn into_buffered(mut self, mut buf: Vec<u8>) -> Result<Self> {
+        if self.mem.is_some() {
+            return Ok(self);
+        }
+        buf.clear();
+        let hint = self.len as usize;
+        if buf.capacity() < hint {
+            buf.reserve(hint - buf.len());
+        }
+        (&self.file).seek(io::SeekFrom::Start(0))?;
+        (&self.file).read_to_end(&mut buf)?;
+        self.len = buf.len() as u64;
+        self.mem = Some(buf);
+        Ok(self)
     }
 
     /// Take back the buffer passed to [`Region::open_buffered`] (empty Vec otherwise).
@@ -244,14 +278,24 @@ impl Region {
     /// Decompress the chunk at local coords into `out` (cleared first). Returns Ok(false) if the
     /// chunk is absent. `dec` holds reusable decompressor state.
     pub fn read_chunk(&self, lx: u32, lz: u32, dec: &mut Decompressor, out: &mut Vec<u8>) -> Result<bool> {
-        out.clear();
-        let Some(idx) = chunk_index(lx, lz) else { return Ok(false) };
-        let Some((sector, count)) = entry_span(self.locations[idx]) else { return Ok(false) };
+        let Some(idx) = chunk_index(lx, lz) else {
+            out.clear();
+            return Ok(false);
+        };
+        let Some((sector, count)) = entry_span(self.locations[idx]) else {
+            out.clear();
+            return Ok(false);
+        };
         // Raw record bytes live in the decompressor's scratch buffer. Take it out so the
         // decompressor can be borrowed as well, and put it back on every path.
+        // Note: `out` is intentionally NOT cleared before `read_record` so `inflate` can reuse
+        // its already-initialized length without zero-filling tens of KiB on every chunk.
         let mut buf = std::mem::take(&mut dec.scratch);
         let result = self.read_record(lx, lz, sector, count, dec, &mut buf, out);
         dec.scratch = buf;
+        if result.is_err() {
+            out.clear();
+        }
         result
     }
 
@@ -335,7 +379,7 @@ pub struct Decompressor {
     scratch: Vec<u8>,
     /// libdeflate state for zlib/gzip (whole-buffer inflate, ~1.5x faster than streaming zlib).
     deflate: Option<libdeflater::Decompressor>,
-    /// Largest decompressed size seen so far; the next output buffer starts at least this big.
+    /// Largest decompressed size seen so far, so inflate almost never retries.
     size_hint: usize,
 }
 
@@ -352,18 +396,21 @@ impl Decompressor {
                 Ok(())
             }
             4 => unframe_lz4(data, out),
-            other => Err(AnvilError::UnsupportedCompression(other)),
+            other => {
+                out.clear();
+                Err(AnvilError::UnsupportedCompression(other))
+            }
         }
     }
 
-    /// Whole-buffer zlib (kind 2) or gzip (kind 1) inflate with libdeflate. The decompressed size
-    /// is unknown up front, so start from the largest size seen so far and double on overflow.
+    /// Whole-buffer zlib (kind 2) or gzip (kind 1) inflate with libdeflate. Reuses `out`'s
+    /// already-initialized length to avoid zero-filling the whole buffer on every chunk, while
+    /// starting at `size_hint` so decompression almost never overflows and retries.
     fn inflate(&mut self, kind: u8, data: &[u8], out: &mut Vec<u8>) -> Result<()> {
         const MAX_OUT: usize = 64 << 20;
         let dec = self.deflate.get_or_insert_with(libdeflater::Decompressor::new);
-        let mut cap = self.size_hint.max(data.len().saturating_mul(4)).max(64 << 10);
+        let mut cap = self.size_hint.max(out.len()).max(data.len().saturating_mul(4)).clamp(64 << 10, MAX_OUT);
         loop {
-            // Only the slack beyond the current length is zeroed, so reuse is cheap.
             if out.len() < cap {
                 out.resize(cap, 0);
             }

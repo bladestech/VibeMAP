@@ -115,56 +115,85 @@ impl ChunkDecoder {
         let mut y_pos = None;
         let mut data_version = 0;
         let mut heightmap: Option<&[u8]> = None;
+        // Bitmask of root fields we need; once all 7 are seen we can skip trailing root fields
+        // (structures, block_entities, ticks, etc.).
+        let mut seen = 0u8;
+        const ALL_SEEN: u8 = 0b0111_1111;
         // Sections are written in encounter order into `chunk.sections[..used]`.
         let mut used = 0usize;
-        compound_entries(body, |t, name, p| match name {
-            b"DataVersion" => {
-                data_version = int_payload(t, p).unwrap_or(0);
-                skip(t, p)
+        let mut d = body;
+        loop {
+            let (t, rest) = u8_at(d)?;
+            if t == TagType::End as u8 {
+                break;
             }
-            b"xPos" => {
-                x_pos = int_payload(t, p);
-                skip(t, p)
-            }
-            b"zPos" => {
-                z_pos = int_payload(t, p);
-                skip(t, p)
-            }
-            b"yPos" => {
-                y_pos = int_payload(t, p);
-                skip(t, p)
-            }
-            b"Status" => {
-                if t == TagType::String {
-                    let (s, rest) = name_at(p)?;
-                    full = Some(is_full_status(s));
-                    Ok(rest)
-                } else {
-                    full = None;
-                    skip(t, p)
+            let tag = TagType::from_u8(t)?;
+            let (name, p) = name_at(rest)?;
+            d = match name {
+                b"DataVersion" => {
+                    data_version = int_payload(tag, p).unwrap_or(0);
+                    seen |= 1 << 0;
+                    skip(tag, p)?
                 }
-            }
-            b"sections" if t == TagType::List => {
-                let (elem, len, mut list) = list_header(p)?;
-                for _ in 0..len {
-                    list = if elem == TagType::Compound {
-                        section_at(list, base, &mut chunk.sections, &mut used)?
+                b"xPos" => {
+                    x_pos = int_payload(tag, p);
+                    seen |= 1 << 1;
+                    skip(tag, p)?
+                }
+                b"zPos" => {
+                    z_pos = int_payload(tag, p);
+                    seen |= 1 << 2;
+                    skip(tag, p)?
+                }
+                b"yPos" => {
+                    y_pos = int_payload(tag, p);
+                    seen |= 1 << 3;
+                    skip(tag, p)?
+                }
+                b"Status" => {
+                    seen |= 1 << 4;
+                    if tag == TagType::String {
+                        let (s, rest) = name_at(p)?;
+                        let is_full = is_full_status(s);
+                        full = Some(is_full);
+                        if !is_full {
+                            return Ok(None);
+                        }
+                        rest
                     } else {
-                        skip(elem, list)?
-                    };
+                        full = None;
+                        skip(tag, p)?
+                    }
                 }
-                Ok(list)
+                b"sections" if tag == TagType::List => {
+                    seen |= 1 << 5;
+                    let (elem, len, mut list) = list_header(p)?;
+                    for _ in 0..len {
+                        list = if elem == TagType::Compound {
+                            section_at(list, base, &mut chunk.sections, &mut used)?
+                        } else {
+                            skip(elem, list)?
+                        };
+                    }
+                    list
+                }
+                b"Heightmaps" if tag == TagType::Compound => {
+                    seen |= 1 << 6;
+                    compound_entries(p, |t2, n2, p2| {
+                        if n2 == b"WORLD_SURFACE" && t2 == TagType::LongArray {
+                            let (bytes, _, rest) = long_array(p2)?;
+                            heightmap = Some(bytes);
+                            return Ok(rest);
+                        }
+                        skip(t2, p2)
+                    })?
+                }
+                _ => skip(tag, p)?,
+            };
+            if seen == ALL_SEEN {
+                break;
             }
-            b"Heightmaps" if t == TagType::Compound => compound_entries(p, |t2, n2, p2| {
-                if n2 == b"WORLD_SURFACE" && t2 == TagType::LongArray {
-                    let (bytes, _, rest) = long_array(p2)?;
-                    heightmap = Some(bytes);
-                    return Ok(rest);
-                }
-                skip(t2, p2)
-            }),
-            _ => skip(t, p),
-        })?;
+        }
 
         if full != Some(true) {
             return Ok(None);
@@ -174,29 +203,41 @@ impl ChunkDecoder {
         };
 
         // Order by Y, keep the last of any duplicate Y, and make the range contiguous.
+        // Fast path: vanilla chunks are already contiguous and ascending from `min_section`.
         chunk.sections.truncate(used);
-        chunk.sections.sort_by_key(|s| s.y);
-        chunk.sections.dedup_by(|later, kept| {
-            if later.y == kept.y {
-                std::mem::swap(later, kept);
-                true
-            } else {
-                false
-            }
-        });
-        let lo = chunk.sections.first().map(|s| i32::from(s.y));
-        let min_section = y_pos.or(lo).unwrap_or(-4);
-        if !(-128..=127).contains(&min_section) {
+        let fast_min = y_pos.or_else(|| chunk.sections.first().map(|s| i32::from(s.y))).unwrap_or(-4);
+        if !(-128..=127).contains(&fast_min) {
             return Err(WorldError::Malformed("yPos out of range"));
         }
-        chunk.sections.retain(|s| i32::from(s.y) >= min_section);
-        if let Some(top) = chunk.sections.last().map(|s| i32::from(s.y)) {
-            for (i, y) in (min_section..=top).enumerate() {
-                if !chunk.sections.get(i).is_some_and(|s| i32::from(s.y) == y) {
-                    chunk.sections.insert(i, Section { y: y as i8, ..Section::default() });
+        let already_contiguous = !chunk.sections.is_empty()
+            && chunk.sections.iter().enumerate().all(|(i, s)| i32::from(s.y) == fast_min + i as i32);
+        let min_section = if already_contiguous {
+            fast_min
+        } else {
+            chunk.sections.sort_by_key(|s| s.y);
+            chunk.sections.dedup_by(|later, kept| {
+                if later.y == kept.y {
+                    std::mem::swap(later, kept);
+                    true
+                } else {
+                    false
+                }
+            });
+            let lo = chunk.sections.first().map(|s| i32::from(s.y));
+            let ms = y_pos.or(lo).unwrap_or(-4);
+            if !(-128..=127).contains(&ms) {
+                return Err(WorldError::Malformed("yPos out of range"));
+            }
+            chunk.sections.retain(|s| i32::from(s.y) >= ms);
+            if let Some(top) = chunk.sections.last().map(|s| i32::from(s.y)) {
+                for (i, y) in (ms..=top).enumerate() {
+                    if !chunk.sections.get(i).is_some_and(|s| i32::from(s.y) == y) {
+                        chunk.sections.insert(i, Section { y: y as i8, ..Section::default() });
+                    }
                 }
             }
-        }
+            ms
+        };
 
         chunk.data_version = data_version;
         chunk.cx = cx;
@@ -309,7 +350,8 @@ fn long_array(d: &[u8]) -> Result<(&[u8], usize, &[u8])> {
 }
 
 /// One element of the `sections` list (a compound payload). Writes into `sections[*used]` and
-/// advances `used` when the section has a Y. Returns the bytes after the element.
+/// advances `used` when the section has a Y. Records only the raw byte spans of `block_states`
+/// and `biomes` compounds so untouched underground/sky sections never parse their palettes.
 fn section_at<'a>(d: &'a [u8], base: usize, sections: &mut Vec<Section>, used: &mut usize) -> Result<&'a [u8]> {
     if *used == sections.len() {
         sections.push(Section::default());
@@ -322,11 +364,20 @@ fn section_at<'a>(d: &'a [u8], base: usize, sections: &mut Vec<Section>, used: &
             y = int_payload(t, p);
             skip(t, p)
         }
-        b"block_states" if t == TagType::Compound => block_states(p, base, &mut sec.src),
-        b"biomes" if t == TagType::Compound => biomes(p, base, &mut sec.src),
+        b"block_states" if t == TagType::Compound => {
+            let after = skip(t, p)?;
+            let slice_len = (after.as_ptr() as usize) - (p.as_ptr() as usize);
+            sec.src.block_states = Some(span_of(base, &p[..slice_len])?);
+            Ok(after)
+        }
+        b"biomes" if t == TagType::Compound => {
+            let after = skip(t, p)?;
+            let slice_len = (after.as_ptr() as usize) - (p.as_ptr() as usize);
+            sec.src.biomes = Some(span_of(base, &p[..slice_len])?);
+            Ok(after)
+        }
         _ => skip(t, p),
     })?;
-    sec.src.fill_defaults();
     if let Some(y8) = y.and_then(|v| i8::try_from(v).ok()) {
         sec.y = y8;
         *used += 1;
@@ -334,118 +385,141 @@ fn section_at<'a>(d: &'a [u8], base: usize, sections: &mut Vec<Section>, used: &
     Ok(rest)
 }
 
-/// A block_states compound: palette names and the packed data span.
-fn block_states<'a>(d: &'a [u8], base: usize, src: &mut Src) -> Result<&'a [u8]> {
-    src.block_names.clear();
-    src.block_bits = 0;
-    src.block_data = None;
-    let mut data: Option<(Span, usize)> = None;
-    let rest = compound_entries(d, |t, n, p| match n {
-        b"palette" if t == TagType::List => block_palette(p, base, &mut src.block_names),
+/// Parses a `block_states` compound directly into a resolved [`BlockStates`].
+fn parse_block_states(
+    d: &[u8],
+    palette: Option<&Palette>,
+    cache: &mut FxHashMap<Box<[u8]>, BlockId>,
+    out: &mut BlockStates,
+) -> Result<()> {
+    out.palette.clear();
+    out.bits = 0;
+    out.data.clear();
+    let mut data: Option<(&[u8], usize)> = None;
+    compound_entries(d, |t, n, p| match n {
+        b"palette" if t == TagType::List => block_palette_resolved(p, palette, cache, &mut out.palette),
         b"data" if t == TagType::LongArray => {
             let (bytes, count, rest) = long_array(p)?;
-            data = Some((span_of(base, bytes)?, count));
+            data = Some((bytes, count));
             Ok(rest)
         }
         _ => skip(t, p),
     })?;
-    if src.block_names.is_empty() {
-        src.block_names.push(Span::NONE);
+    if out.palette.is_empty() {
+        out.palette.push(BlockId::AIR);
     }
-    // Missing or corrupt data: every entry is palette[0] (bits stay 0).
-    let bits = packed_bits(src.block_names.len(), 4);
-    if let Some((sp, count)) = data
+    let bits = packed_bits(out.palette.len(), 4);
+    if let Some((bytes, count)) = data
         && bits > 0
         && count == expected_longs(bits, BLOCK_ENTRIES)
     {
-        src.block_bits = bits;
-        src.block_data = Some(sp);
+        out.bits = bits;
+        out.data.extend(bytes.as_chunks::<8>().0.iter().map(|c| u64::from_be_bytes(*c)));
     }
-    Ok(rest)
+    Ok(())
 }
 
-/// A biomes compound: palette names and the packed data span.
-fn biomes<'a>(d: &'a [u8], base: usize, src: &mut Src) -> Result<&'a [u8]> {
-    src.biome_names.clear();
-    src.biome_bits = 0;
-    src.biome_data = None;
-    let mut data: Option<(Span, usize)> = None;
-    let rest = compound_entries(d, |t, n, p| match n {
-        b"palette" if t == TagType::List => biome_palette(p, base, &mut src.biome_names),
+/// Parses a `biomes` compound directly into a resolved [`Biomes`].
+fn parse_biomes(
+    d: &[u8],
+    palette: Option<&Palette>,
+    cache: &mut FxHashMap<Box<[u8]>, BiomeId>,
+    out: &mut Biomes,
+) -> Result<()> {
+    out.palette.clear();
+    out.bits = 0;
+    out.data.clear();
+    let mut data: Option<(&[u8], usize)> = None;
+    compound_entries(d, |t, n, p| match n {
+        b"palette" if t == TagType::List => biome_palette_resolved(p, palette, cache, &mut out.palette),
         b"data" if t == TagType::LongArray => {
             let (bytes, count, rest) = long_array(p)?;
-            data = Some((span_of(base, bytes)?, count));
+            data = Some((bytes, count));
             Ok(rest)
         }
         _ => skip(t, p),
     })?;
-    if src.biome_names.is_empty() {
-        src.biome_names.push(Span::NONE);
+    if out.palette.is_empty() {
+        out.palette.push(BiomeId::PLAINS);
     }
-    let bits = packed_bits(src.biome_names.len(), 1);
-    if let Some((sp, count)) = data
+    let bits = packed_bits(out.palette.len(), 1);
+    if let Some((bytes, count)) = data
         && bits > 0
         && count == expected_longs(bits, BIOME_ENTRIES)
     {
-        src.biome_bits = bits;
-        src.biome_data = Some(sp);
+        out.bits = bits;
+        out.data.extend(bytes.as_chunks::<8>().0.iter().map(|c| u64::from_be_bytes(*c)));
     }
-    Ok(rest)
+    Ok(())
 }
 
-/// Block palette list. Entry formats:
-/// - 26.x homogeneous list: plain strings ("minecraft:stone").
-/// - 26.x heterogeneous list (some entries have properties): every entry is a compound; plain
-///   ones are wrapped as {"": "minecraft:dirt"}, others are {id: "minecraft:oak_log", properties}.
-/// - Pre-26: {Name, Properties} compounds.
-///
-/// Colours depend only on the name, so any "[prop=value]" suffix is stripped.
-fn block_palette<'a>(d: &'a [u8], base: usize, out: &mut Vec<Span>) -> Result<&'a [u8]> {
+#[inline]
+fn strip_block_props(name: &[u8]) -> &[u8] {
+    name.iter().position(|&ch| ch == b'[').map_or(name, |i| &name[..i])
+}
+
+/// Block palette list resolved straight to global [`BlockId`]s.
+fn block_palette_resolved<'a>(
+    d: &'a [u8],
+    palette: Option<&Palette>,
+    cache: &mut FxHashMap<Box<[u8]>, BlockId>,
+    out: &mut Vec<BlockId>,
+) -> Result<&'a [u8]> {
     let (elem, len, mut body) = list_header(d)?;
     for _ in 0..len {
         match elem {
             TagType::String => {
                 let (s, rest) = name_at(body)?;
-                out.push(block_name_span(base, s)?);
+                let id = palette.map_or(BlockId::AIR, |p| cached_block(cache, p, strip_block_props(s)));
+                out.push(id);
                 body = rest;
             }
             TagType::Compound => {
-                // The first of "id", "Name", "" decides the name, whatever its type.
-                let mut name = Span::NONE;
+                let mut name: Option<&[u8]> = None;
                 let mut decided = false;
                 body = compound_entries(body, |t, n, p| {
                     if !decided && matches!(n, b"id" | b"Name" | b"") {
                         decided = true;
                         if t == TagType::String {
                             let (s, rest) = name_at(p)?;
-                            name = block_name_span(base, s)?;
+                            name = Some(strip_block_props(s));
                             return Ok(rest);
                         }
                     }
                     skip(t, p)
                 })?;
-                out.push(name);
+                let id = match (palette, name) {
+                    (Some(p), Some(n)) => cached_block(cache, p, n),
+                    _ => BlockId::AIR,
+                };
+                out.push(id);
             }
             _ => {
                 body = skip(elem, body)?;
-                out.push(Span::NONE);
+                out.push(BlockId::AIR);
             }
         }
     }
     Ok(body)
 }
 
-/// Biome palette list: plain strings; anything else maps to plains.
-fn biome_palette<'a>(d: &'a [u8], base: usize, out: &mut Vec<Span>) -> Result<&'a [u8]> {
+/// Biome palette list resolved straight to global [`BiomeId`]s.
+fn biome_palette_resolved<'a>(
+    d: &'a [u8],
+    palette: Option<&Palette>,
+    cache: &mut FxHashMap<Box<[u8]>, BiomeId>,
+    out: &mut Vec<BiomeId>,
+) -> Result<&'a [u8]> {
     let (elem, len, mut body) = list_header(d)?;
     for _ in 0..len {
         if elem == TagType::String {
             let (s, rest) = name_at(body)?;
-            out.push(span_of(base, s)?);
+            let id = palette.map_or(BiomeId::PLAINS, |p| cached_biome(cache, p, s));
+            out.push(id);
             body = rest;
         } else {
             body = skip(elem, body)?;
-            out.push(Span::NONE);
+            out.push(BiomeId::PLAINS);
         }
     }
     Ok(body)
@@ -462,14 +536,7 @@ fn span_of(base: usize, sub: &[u8]) -> Result<Span> {
     Ok(Span { start, len })
 }
 
-/// Span of a block name with any "[prop=value]" suffix left out.
-#[inline]
-fn block_name_span(base: usize, name: &[u8]) -> Result<Span> {
-    let name = name.iter().position(|&ch| ch == b'[').map_or(name, |i| &name[..i]);
-    span_of(base, name)
-}
-
-/// The bytes of a span in `raw`, or None for [`Span::NONE`] or an out-of-range span.
+/// The bytes of a span in `raw`, or None for an out-of-range span.
 #[inline]
 fn span_bytes(raw: &[u8], sp: Span) -> Option<&[u8]> {
     let start = sp.start as usize;
@@ -552,40 +619,17 @@ struct Span {
     len: u32,
 }
 
-impl Span {
-    /// Marks an entry with no usable name (resolves to AIR / plains).
-    const NONE: Span = Span { start: u32::MAX, len: 0 };
-}
-
-/// Where a section's unresolved data lives in `Chunk::raw`.
-#[derive(Clone, Default)]
+/// Where a section's unresolved `block_states` and `biomes` compounds live in `Chunk::raw`.
+#[derive(Clone, Copy, Default)]
 struct Src {
-    block_names: Vec<Span>,
-    block_bits: u8,
-    block_data: Option<Span>,
-    biome_names: Vec<Span>,
-    biome_bits: u8,
-    biome_data: Option<Span>,
+    block_states: Option<Span>,
+    biomes: Option<Span>,
 }
 
 impl Src {
     fn clear(&mut self) {
-        self.block_names.clear();
-        self.block_bits = 0;
-        self.block_data = None;
-        self.biome_names.clear();
-        self.biome_bits = 0;
-        self.biome_data = None;
-    }
-
-    /// Sections without block_states / biomes stay all-air / plains.
-    fn fill_defaults(&mut self) {
-        if self.block_names.is_empty() {
-            self.block_names.push(Span::NONE);
-        }
-        if self.biome_names.is_empty() {
-            self.biome_names.push(Span::NONE);
-        }
+        self.block_states = None;
+        self.biomes = None;
     }
 }
 
@@ -627,11 +671,14 @@ impl Section {
 #[inline]
 fn block_at(bs: &BlockStates, idx: usize) -> BlockId {
     let bits = bs.bits as usize;
-    // Fast paths for the two most common widths avoid a runtime division.
+    // Fast paths for the common widths (4..=8) avoid a slow runtime integer division.
     let raw = match bits {
         0 => 0,
-        4 => word_field(&bs.data, idx >> 4, (idx & 15) * 4, bits),
-        8 => word_field(&bs.data, idx >> 3, (idx & 7) * 8, bits),
+        4 => word_field(&bs.data, idx >> 4, (idx & 15) * 4, 4),
+        5 => word_field(&bs.data, idx / 12, (idx % 12) * 5, 5),
+        6 => word_field(&bs.data, idx / 10, (idx % 10) * 6, 6),
+        7 => word_field(&bs.data, idx / 9, (idx % 9) * 7, 7),
+        8 => word_field(&bs.data, idx >> 3, (idx & 7) * 8, 8),
         _ => {
             let epl = 64 / bits;
             word_field(&bs.data, idx / epl, (idx % epl) * bits, bits)
@@ -774,31 +821,23 @@ impl Chunk {
         }
     }
 
-    /// Cold path of `block`: interns one section's names and unpacks its longs.
+    /// Cold path of `block`: parses the section's `block_states` compound, interns its names and
+    /// unpacks its longs on first access.
     #[cold]
     #[inline(never)]
     fn resolve_blocks(&self, src: &Src) -> BlockStates {
         let mut out = self.pool.borrow_mut().blocks.pop().unwrap_or_default();
         out.palette.clear();
+        out.bits = 0;
+        out.data.clear();
+        if let Some(sp) = src.block_states
+            && let Some(bytes) = span_bytes(&self.raw, sp)
         {
             let mut names = self.names.borrow_mut();
-            for &sp in &src.block_names {
-                let id = match (self.palette.as_deref(), span_bytes(&self.raw, sp)) {
-                    (Some(p), Some(name)) => cached_block(&mut names.blocks, p, name),
-                    _ => BlockId::AIR,
-                };
-                out.palette.push(id);
-            }
+            let _ = parse_block_states(bytes, self.palette.as_deref(), &mut names.blocks, &mut out);
         }
         if out.palette.is_empty() {
             out.palette.push(BlockId::AIR);
-        }
-        out.bits = src.block_bits;
-        out.data.clear();
-        if let Some(sp) = src.block_data
-            && let Some(bytes) = span_bytes(&self.raw, sp)
-        {
-            out.data.extend(bytes.as_chunks::<8>().0.iter().map(|c| u64::from_be_bytes(*c)));
         }
         out
     }
@@ -809,25 +848,16 @@ impl Chunk {
     fn resolve_biomes(&self, src: &Src) -> Biomes {
         let mut out = self.pool.borrow_mut().biomes.pop().unwrap_or_default();
         out.palette.clear();
+        out.bits = 0;
+        out.data.clear();
+        if let Some(sp) = src.biomes
+            && let Some(bytes) = span_bytes(&self.raw, sp)
         {
             let mut names = self.names.borrow_mut();
-            for &sp in &src.biome_names {
-                let id = match (self.palette.as_deref(), span_bytes(&self.raw, sp)) {
-                    (Some(p), Some(name)) => cached_biome(&mut names.biomes, p, name),
-                    _ => BiomeId::PLAINS,
-                };
-                out.palette.push(id);
-            }
+            let _ = parse_biomes(bytes, self.palette.as_deref(), &mut names.biomes, &mut out);
         }
         if out.palette.is_empty() {
             out.palette.push(BiomeId::PLAINS);
-        }
-        out.bits = src.biome_bits;
-        out.data.clear();
-        if let Some(sp) = src.biome_data
-            && let Some(bytes) = span_bytes(&self.raw, sp)
-        {
-            out.data.extend(bytes.as_chunks::<8>().0.iter().map(|c| u64::from_be_bytes(*c)));
         }
         out
     }

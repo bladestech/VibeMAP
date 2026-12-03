@@ -173,7 +173,7 @@ fn walk_column(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u32, z
     let mut layers = 0u8;
     while y >= min_y {
         let id = chunk.block(x, y, z);
-        let c = palette.color(id);
+        let (c, veg) = palette.color_and_veg(id);
         if c.is_invisible() {
             y -= 1;
             continue;
@@ -183,7 +183,7 @@ fn walk_column(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u32, z
             None => {
                 let h = y + 1;
                 height = Some(h);
-                ground = if opts.heights { ground_height(chunk, palette, x, z, y, h) } else { h };
+                ground = if opts.heights { ground_height(chunk, palette, x, z, veg, y, h) } else { h };
                 h
             }
         };
@@ -222,15 +222,16 @@ fn walk_column(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u32, z
 /// canopy and trunk blocks to the first terrain block, so forests aren't one-block spikes. Log
 /// buildings keep their height because trunks are only skipped below a canopy.
 #[inline]
-fn ground_height(chunk: &Chunk, palette: &Palette, x: u32, z: u32, first_y: i32, h: i32) -> i32 {
-    if palette.vegetation(chunk.block(x, first_y, z)) != Vegetation::Canopy {
+fn ground_height(chunk: &Chunk, palette: &Palette, x: u32, z: u32, first_veg: Vegetation, first_y: i32, h: i32) -> i32 {
+    if first_veg != Vegetation::Canopy {
         return h;
     }
     let stop = (first_y - 96).max(chunk.min_y());
     let mut y = first_y - 1;
     while y >= stop {
         let id = chunk.block(x, y, z);
-        if !palette.color(id).is_invisible() && palette.vegetation(id) == Vegetation::No {
+        let (c, veg) = palette.color_and_veg(id);
+        if !c.is_invisible() && veg == Vegetation::No {
             return y + 1;
         }
         y -= 1;
@@ -238,9 +239,34 @@ fn ground_height(chunk: &Chunk, palette: &Palette, x: u32, z: u32, first_y: i32,
     h
 }
 
+/// Height of the first non-invisible block in column `(x, z)` (identical to `walk_column`'s
+/// `height`, without computing colours, water depth, tints or ground height).
+#[inline]
+fn column_height(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u32, z: u32) -> i32 {
+    let min_y = chunk.min_y();
+    let top = column_top(chunk, palette, opts, x, z);
+    let mut y = top - 1;
+    while y >= min_y {
+        if !palette.color(chunk.block(x, y, z)).is_invisible() {
+            return y + 1;
+        }
+        y -= 1;
+    }
+    min_y
+}
+
+/// Bottom row (z = 15) heights of a chunk directly, without walking the other 240 columns.
+#[inline]
+fn chunk_bottom_heights(chunk: &Chunk, palette: &Palette, opts: &RenderOptions) -> [i32; 16] {
+    std::array::from_fn(|x| column_height(chunk, palette, opts, x as u32, 15))
+}
+
 /// Completes a column with an opaque base colour, compositing the translucent layers above it.
 #[inline]
 fn opaque_column(acc: [u32; 3], acc_a: u32, base: [u32; 3], height: i32, ground: i32, water: bool) -> Column {
+    if acc_a == 0 {
+        return Column { rgba: [base[0] as u8, base[1] as u8, base[2] as u8, 255], height, ground, water };
+    }
     let rgb: [u8; 3] = std::array::from_fn(|i| (acc[i] + mul255(base[i], 255 - acc_a)).min(255) as u8);
     Column { rgba: [rgb[0], rgb[1], rgb[2], 255], height, ground, water }
 }
@@ -409,8 +435,13 @@ fn water_lin(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u32, top
 
 /// Symbolic `walk_column`, same rules, with tints left as coefficients.
 fn walk_column_lin(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u32, z: u32) -> LinColumn {
-    let min_y = chunk.min_y();
     let top = column_top(chunk, palette, opts, x, z);
+    walk_column_lin_from_top(chunk, palette, opts, x, z, top)
+}
+
+/// Symbolic `walk_column` starting from a precomputed `top = column_top(...)`.
+fn walk_column_lin_from_top(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u32, z: u32, top: i32) -> LinColumn {
+    let min_y = chunk.min_y();
     let mut y = top - 1;
     let mut height: Option<i32> = None;
     let mut ground = min_y;
@@ -419,7 +450,7 @@ fn walk_column_lin(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u3
     let mut layers = 0u8;
     while y >= min_y {
         let id = chunk.block(x, y, z);
-        let c = palette.color(id);
+        let (c, veg) = palette.color_and_veg(id);
         if c.is_invisible() {
             y -= 1;
             continue;
@@ -429,7 +460,7 @@ fn walk_column_lin(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u3
             None => {
                 let h = y + 1;
                 height = Some(h);
-                ground = if opts.heights { ground_height(chunk, palette, x, z, y, h) } else { h };
+                ground = if opts.heights { ground_height(chunk, palette, x, z, veg, y, h) } else { h };
                 h
             }
         };
@@ -464,6 +495,9 @@ fn walk_column_lin(chunk: &Chunk, palette: &Palette, opts: &RenderOptions, x: u3
 
 #[inline]
 fn finish_lin(acc: Lin, acc_a: u32, base: Lin, height: i32, ground: i32, water: bool) -> LinColumn {
+    if acc_a == 0 {
+        return LinColumn { lin: base, height, ground, alpha: 255, water };
+    }
     let rest = (255 - acc_a) as f32 / 255.0;
     LinColumn { lin: acc.add(base.scaled(rest)), height, ground, alpha: 255, water }
 }
@@ -704,6 +738,53 @@ fn open_region(region_dir: &Path, rx: i32, rz: i32) -> Result<Option<Region>> {
     Ok(Some(Region::open(&path)?))
 }
 
+/// Decoded chunk-row strip of a region, produced by [`RegionRenderer::render_strip`] and
+/// finalised into a tile slice by [`RegionRenderer::finish_strip`]. Enables parallel rendering
+/// within a single region (e.g. during the tail of a full pass or on small worlds).
+pub struct StripData {
+    lz_start: usize,
+    lz_end: usize,
+    blend_cols: Vec<BlendCol>,
+    cells: Vec<[Sample; BLEND_N / 4]>,
+    plain_cols: Vec<Column>,
+    plain_present: Vec<bool>,
+    /// Number of chunks decoded in this strip.
+    pub rendered: usize,
+    /// `min_y` of decoded chunks in this strip (`None` if no chunk decoded).
+    pub min_y: Option<i32>,
+}
+
+impl StripData {
+    /// Bottom pixel row (`z = 511` for the final strip) heights of this strip, for caching
+    /// the north border of the region directly to the south.
+    pub fn south_border(&self) -> [Option<i32>; BLEND_N] {
+        let mut out = [None; BLEND_N];
+        let chunk_rows = self.lz_end - self.lz_start;
+        if chunk_rows == 0 {
+            return out;
+        }
+        let last_row = chunk_rows * 16 - 1;
+        let base = last_row * BLEND_N;
+        if !self.blend_cols.is_empty() {
+            for (x, dst) in out.iter_mut().enumerate() {
+                let c = &self.blend_cols[base + x];
+                if c.present {
+                    *dst = Some(c.height);
+                }
+            }
+        } else if !self.plain_cols.is_empty() {
+            for lx in 0..32usize {
+                if self.plain_present[(chunk_rows - 1) * 32 + lx] {
+                    for x in 0..16usize {
+                        out[lx * 16 + x] = Some(self.plain_cols[base + lx * 16 + x].height);
+                    }
+                }
+            }
+        }
+        out
+    }
+}
+
 /// Renders one region at a time. One per worker thread; not shared.
 ///
 /// Holds the palette used for both decoding and colour lookup (palette ids are per instance),
@@ -725,7 +806,16 @@ pub struct RegionRenderer {
     /// `min_y` of the most recently decoded chunk (the same for every chunk of a world).
     min_y: i32,
     errors: usize,
-    // Blended path buffers (allocated on first use, 512x512 each; see `ensure_blend_buffers`).
+    /// Bottom pixel row (`z = 511`) heights of the most recent full region render, so the engine
+    /// can hand it directly to the region to the south without re-reading this region's last row.
+    last_south_border: [Option<i32>; BLEND_N],
+    // Streaming full-blend buffers: 2 chunk rows (~1.0 MB) + 16 cell-rows of horizontal blur
+    // (~160 KB) instead of 30+ MB of full-region buffers, keeping all worker threads in L3 cache.
+    row_cols: [Vec<BlendCol>; 2],
+    row_h: Vec<[u16; 10]>,
+    row_cells: Box<[[Sample; BLEND_N / 4]; 4]>,
+    row_colsum: Vec<[u32; 10]>,
+    // Partial-blend buffers (allocated lazily on partial renders only).
     blend_cols: Vec<BlendCol>,
     blend_samples: Vec<Sample>,
     blend_h: Vec<[u16; 10]>,
@@ -748,6 +838,11 @@ impl RegionRenderer {
             bottom_valid: [false; 32],
             min_y: 0,
             errors: 0,
+            last_south_border: [None; BLEND_N],
+            row_cols: [Vec::new(), Vec::new()],
+            row_h: Vec::new(),
+            row_cells: Box::new([[[0; 10]; BLEND_N / 4]; 4]),
+            row_colsum: Vec::new(),
             blend_cols: Vec::new(),
             blend_samples: Vec::new(),
             blend_h: Vec::new(),
@@ -805,17 +900,6 @@ impl RegionRenderer {
         }
     }
 
-    /// Marks an absent or corrupt chunk: its columns are excluded from the blur and not drawn.
-    fn clear_blend_chunk(&mut self, lx: u32, lz: u32) {
-        for z in 0..16u32 {
-            for x in 0..16u32 {
-                let i = ((lz * 16 + z) as usize) * BLEND_N + (lx * 16 + x) as usize;
-                self.blend_cols[i].present = false;
-                self.blend_samples[i] = [0; 10];
-            }
-        }
-    }
-
     fn blend_present(&self, lx: u32, lz: u32) -> bool {
         self.blend_cols[(lz * 16) as usize * BLEND_N + (lx * 16) as usize].present
     }
@@ -842,13 +926,93 @@ impl RegionRenderer {
         if !self.load(north, lx, 31) {
             return None;
         }
-        walk_chunk(&self.chunk, &self.palette, &self.opts, &mut self.cols);
-        Some(bottom_row(&self.cols))
+        Some(chunk_bottom_heights(&self.chunk, &self.palette, &self.opts))
     }
 
-    /// Full render with blended tints. Every chunk is recorded first, so the blur sees the whole
-    /// region. The blur never reads neighbouring regions: samples outside this region are excluded
-    /// (not clamped), so tints near a region edge can differ slightly from a seamless render.
+    fn ensure_streaming_blend_buffers(&mut self) {
+        const ROW_COLS: usize = 16 * BLEND_N;
+        if self.row_cols[0].len() != ROW_COLS {
+            self.row_cols[0] = vec![BlendCol::default(); ROW_COLS];
+            self.row_cols[1] = vec![BlendCol::default(); ROW_COLS];
+            self.row_h = vec![[0; 10]; 16 * BLEND_N];
+            self.row_colsum = vec![[0; 10]; BLEND_N];
+        }
+    }
+
+    /// Decode one chunk row `lz` (32 chunks) into `self.row_cols[lz & 1]` and compute the 4
+    /// horizontal-blur cell-rows into `self.row_h[((lz * 4 + gz) & 15) * BLEND_N ..]`.
+    /// Returns the number of chunks successfully loaded.
+    fn load_blend_chunk_row(&mut self, region: &Region, lz: usize, radius: usize) -> usize {
+        let slot = lz & 1;
+        let mut loaded = 0usize;
+        for lx in 0..32usize {
+            if self.load(region, lx as u32, lz as u32) {
+                loaded += 1;
+                let cols = &mut self.row_cols[slot];
+                let min_y = self.chunk.min_y();
+                for z in 0..16usize {
+                    let row_base = z * BLEND_N + lx * 16;
+                    for x in 0..16usize {
+                        let top = column_top(&self.chunk, &self.palette, &self.opts, x as u32, z as u32);
+                        let lc = walk_column_lin_from_top(&self.chunk, &self.palette, &self.opts, x as u32, z as u32, top);
+                        cols[row_base + x] = BlendCol {
+                            lin: lc.lin,
+                            height: lc.height,
+                            ground: lc.ground,
+                            alpha: lc.alpha,
+                            water: lc.water,
+                            present: true,
+                        };
+                        if (x & 3) == 0 && (z & 3) == 0 {
+                            let y = (top - 1).max(min_y);
+                            let c = self.palette.biome_colors(self.chunk.biome(x as u32, y, z as u32));
+                            self.row_cells[z >> 2][lx * 4 + (x >> 2)] = [
+                                c.grass[0], c.grass[1], c.grass[2],
+                                c.foliage[0], c.foliage[1], c.foliage[2],
+                                c.water[0], c.water[1], c.water[2],
+                                1,
+                            ];
+                        }
+                    }
+                }
+            } else {
+                let cols = &mut self.row_cols[slot];
+                for z in 0..16usize {
+                    let row_base = z * BLEND_N + lx * 16;
+                    for c in &mut cols[row_base..row_base + 16] {
+                        c.present = false;
+                    }
+                }
+                for gz in 0..4usize {
+                    self.row_cells[gz][lx * 4..lx * 4 + 4].fill([0; 10]);
+                }
+            }
+        }
+        // Horizontal box blur once per 4-pixel cell row (4× less work than per pixel row).
+        for gz in 0..4usize {
+            let cell_row = &self.row_cells[gz];
+            let ring = (lz * 4 + gz) & 15;
+            let hrow = &mut self.row_h[ring * BLEND_N..(ring + 1) * BLEND_N];
+            let mut s = [0u32; 10];
+            for x in 0..(radius + 1).min(BLEND_N) {
+                add_sample(&mut s, &cell_row[x >> 2], 1);
+            }
+            for (x, dst) in hrow.iter_mut().enumerate() {
+                *dst = std::array::from_fn(|k| s[k] as u16);
+                if x + 1 + radius < BLEND_N {
+                    add_sample(&mut s, &cell_row[(x + 1 + radius) >> 2], 1);
+                }
+                if x >= radius {
+                    add_sample(&mut s, &cell_row[(x - radius) >> 2], -1);
+                }
+            }
+        }
+        loaded
+    }
+
+    /// Full render with blended tints, streamed two chunk rows at a time so working buffers stay
+    /// inside L2/L3 cache across all worker threads. Output is bit-identical to the full-region
+    /// blur: each pixel sees the exact same `(2r+1)×(2r+1)` window (`r <= 16`).
     #[allow(clippy::too_many_arguments)]
     fn render_full_blend(
         &mut self,
@@ -856,42 +1020,126 @@ impl RegionRenderer {
         rx: i32,
         rz: i32,
         region: &Region,
+        cached_north: Option<&[Option<i32>; BLEND_N]>,
         tile: &mut Image,
         radius: usize,
         mut heights: Option<&mut HeightImage>,
     ) -> Result<usize> {
-        self.ensure_blend_buffers();
-        let mut north: [Option<[i32; 16]>; 32] = [None; 32];
-        if let Some(nr) = self.open_or_count(region_dir, rx, rz - 1) {
-            for lx in 0..32u32 {
-                north[lx as usize] = self.load_bottom(&nr, lx);
+        self.ensure_streaming_blend_buffers();
+        let mut prev_height: [Option<i32>; BLEND_N] = if let Some(cn) = cached_north {
+            *cn
+        } else {
+            self.load_north_border(region_dir, rx, rz)
+        };
+
+        let tile_ok =
+            tile.width == TILE_SIZE && tile.height == TILE_SIZE && tile.rgba.len() >= BLEND_N * BLEND_N * 4;
+        let h_ok = heights
+            .as_deref()
+            .is_some_and(|h| h.width == TILE_SIZE && h.height == TILE_SIZE && h.data.len() == BLEND_N * BLEND_N);
+
+        let mut rendered = self.load_blend_chunk_row(region, 0, radius);
+        let shading = self.opts.shading;
+
+        for lz in 0..32usize {
+            if lz + 1 < 32 {
+                rendered += self.load_blend_chunk_row(region, lz + 1, radius);
             }
-        }
-        for lz in 0..32u32 {
-            for lx in 0..32u32 {
-                if self.load(region, lx, lz) {
-                    self.fill_blend_chunk(lx, lz);
+            if lz == 0 {
+                self.row_colsum.fill([0; 10]);
+                for z0 in 0..=radius.min(BLEND_N - 1) {
+                    let ring = (z0 >> 2) & 15;
+                    let hrow = &self.row_h[ring * BLEND_N..(ring + 1) * BLEND_N];
+                    for (c, h) in self.row_colsum.iter_mut().zip(hrow) {
+                        for k in 0..10 {
+                            c[k] += u32::from(h[k]);
+                        }
+                    }
+                }
+            }
+
+            let slot = lz & 1;
+            let min_y = self.min_y;
+            for dz in 0..16usize {
+                let z = lz * 16 + dz;
+                let col_row = &self.row_cols[slot][dz * BLEND_N..(dz + 1) * BLEND_N];
+                let mut tile_row = if tile_ok {
+                    Some(&mut tile.rgba[z * BLEND_N * 4..(z + 1) * BLEND_N * 4])
                 } else {
-                    self.clear_blend_chunk(lx, lz);
+                    None
+                };
+                let mut h_row = if h_ok {
+                    heights.as_deref_mut().map(|h| &mut h.data[z * BLEND_N..(z + 1) * BLEND_N])
+                } else {
+                    None
+                };
+
+                for x in 0..BLEND_N {
+                    let c = &col_row[x];
+                    if !c.present {
+                        prev_height[x] = None;
+                        continue;
+                    }
+                    let hn = prev_height[x];
+                    prev_height[x] = Some(c.height);
+                    if c.alpha == 0 {
+                        continue;
+                    }
+                    let s = &self.row_colsum[x];
+                    let mut t = [0f32; 9];
+                    if s[9] > 0 {
+                        let inv = 1.0 / s[9] as f32;
+                        for k in 0..9 {
+                            t[k] = s[k] as f32 * inv;
+                        }
+                    }
+                    let rgb = c.lin.eval(&t).map(|v| (v + 0.5).clamp(0.0, 255.0) as u8);
+                    let factor = if !shading {
+                        255
+                    } else if c.water {
+                        220
+                    } else {
+                        match hn {
+                            None => 220,
+                            Some(hn) if c.height > hn => 255,
+                            Some(hn) if c.height == hn => 220,
+                            Some(_) => 180,
+                        }
+                    };
+                    if let Some(h_out) = h_row.as_deref_mut() {
+                        h_out[x] = (c.ground - min_y + 1).clamp(1, i32::from(u16::MAX)) as u16;
+                    }
+                    if let Some(tr) = tile_row.as_deref_mut() {
+                        let o = x * 4;
+                        tr[o] = scale(rgb[0], factor);
+                        tr[o + 1] = scale(rgb[1], factor);
+                        tr[o + 2] = scale(rgb[2], factor);
+                        tr[o + 3] = c.alpha;
+                    }
+                }
+
+                // Advance vertical running sum to row `z + 1`.
+                if z + 1 + radius < BLEND_N {
+                    let ring = ((z + 1 + radius) >> 2) & 15;
+                    let hrow = &self.row_h[ring * BLEND_N..(ring + 1) * BLEND_N];
+                    for (c, h) in self.row_colsum.iter_mut().zip(hrow) {
+                        for k in 0..10 {
+                            c[k] += u32::from(h[k]);
+                        }
+                    }
+                }
+                if z >= radius {
+                    let ring = ((z - radius) >> 2) & 15;
+                    let hrow = &self.row_h[ring * BLEND_N..(ring + 1) * BLEND_N];
+                    for (c, h) in self.row_colsum.iter_mut().zip(hrow) {
+                        for k in 0..10 {
+                            c[k] -= u32::from(h[k]);
+                        }
+                    }
                 }
             }
         }
-        self.evaluate_blend(radius);
-        let mut rendered = 0;
-        for lz in 0..32u32 {
-            for lx in 0..32u32 {
-                if !self.blend_present(lx, lz) {
-                    continue;
-                }
-                let north_row = if lz == 0 { north[lx as usize] } else { self.row_above(lx, lz) };
-                let cols = self.gather_blend(lx, lz);
-                shade_and_blit(&cols, north_row.as_ref(), &self.opts, lx, lz, tile);
-                if let Some(h) = heights.as_deref_mut() {
-                    blit_heights(&cols, self.min_y, lx, lz, h);
-                }
-                rendered += 1;
-            }
-        }
+        self.last_south_border = prev_height;
         Ok(rendered)
     }
 
@@ -1014,6 +1262,362 @@ impl RegionRenderer {
         self.render_region_with_heights(region_dir, rx, rz, only, tile, None)
     }
 
+    /// Loads the bottom-row heights of the north neighbour region `(rx, rz - 1)` for shading row 0.
+    /// Returns all `None` when shading is off or the north region is absent.
+    pub fn load_north_border(&mut self, region_dir: &Path, rx: i32, rz: i32) -> [Option<i32>; BLEND_N] {
+        let mut prev_height = [None; BLEND_N];
+        if self.opts.shading
+            && let Some(nr) = self.open_or_count(region_dir, rx, rz - 1)
+        {
+            for lx in 0..32u32 {
+                if let Some(row) = self.load_bottom(&nr, lx) {
+                    let base = lx as usize * 16;
+                    for x in 0..16usize {
+                        prev_height[base + x] = Some(row[x]);
+                    }
+                }
+            }
+        }
+        prev_height
+    }
+
+    /// Decodes and walks chunk rows `lz_start..lz_end` (in `0..=32`) of an already-opened region
+    /// into a [`StripData`] that can be finalised in parallel with [`Self::finish_strip`].
+    pub fn render_strip(&mut self, region: &Region, lz_start: usize, lz_end: usize) -> StripData {
+        let lz_start = lz_start.min(32);
+        let lz_end = lz_end.clamp(lz_start, 32);
+        let chunk_rows = lz_end - lz_start;
+        let pixel_rows = chunk_rows * 16;
+        let radius = self.blend_radius();
+        let mut rendered = 0usize;
+        let mut min_y = None;
+
+        if radius > 0 {
+            let mut blend_cols = vec![BlendCol::default(); pixel_rows * BLEND_N];
+            let mut cells = vec![[[0; 10]; BLEND_N / 4]; chunk_rows * 4];
+            for (rel_lz, lz) in (lz_start..lz_end).enumerate() {
+                for lx in 0..32usize {
+                    if self.load(region, lx as u32, lz as u32) {
+                        rendered += 1;
+                        let c_min_y = self.chunk.min_y();
+                        min_y = Some(c_min_y);
+                        for z in 0..16usize {
+                            let row_base = (rel_lz * 16 + z) * BLEND_N + lx * 16;
+                            for x in 0..16usize {
+                                let top = column_top(&self.chunk, &self.palette, &self.opts, x as u32, z as u32);
+                                let lc = walk_column_lin_from_top(
+                                    &self.chunk, &self.palette, &self.opts, x as u32, z as u32, top,
+                                );
+                                blend_cols[row_base + x] = BlendCol {
+                                    lin: lc.lin,
+                                    height: lc.height,
+                                    ground: lc.ground,
+                                    alpha: lc.alpha,
+                                    water: lc.water,
+                                    present: true,
+                                };
+                                if (x & 3) == 0 && (z & 3) == 0 {
+                                    let y = (top - 1).max(c_min_y);
+                                    let c = self.palette.biome_colors(self.chunk.biome(x as u32, y, z as u32));
+                                    cells[rel_lz * 4 + (z >> 2)][lx * 4 + (x >> 2)] = [
+                                        c.grass[0], c.grass[1], c.grass[2],
+                                        c.foliage[0], c.foliage[1], c.foliage[2],
+                                        c.water[0], c.water[1], c.water[2],
+                                        1,
+                                    ];
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            StripData {
+                lz_start,
+                lz_end,
+                blend_cols,
+                cells,
+                plain_cols: Vec::new(),
+                plain_present: Vec::new(),
+                rendered,
+                min_y,
+            }
+        } else {
+            let mut plain_cols = vec![Column::default(); pixel_rows * BLEND_N];
+            let mut plain_present = vec![false; chunk_rows * 32];
+            for (rel_lz, lz) in (lz_start..lz_end).enumerate() {
+                for lx in 0..32usize {
+                    if self.load(region, lx as u32, lz as u32) {
+                        rendered += 1;
+                        min_y = Some(self.chunk.min_y());
+                        plain_present[rel_lz * 32 + lx] = true;
+                        walk_chunk(&self.chunk, &self.palette, &self.opts, &mut self.cols);
+                        for z in 0..16usize {
+                            let row_base = (rel_lz * 16 + z) * BLEND_N + lx * 16;
+                            plain_cols[row_base..row_base + 16].copy_from_slice(&self.cols[z * 16..(z + 1) * 16]);
+                        }
+                    }
+                }
+            }
+            StripData {
+                lz_start,
+                lz_end,
+                blend_cols: Vec::new(),
+                cells: Vec::new(),
+                plain_cols,
+                plain_present,
+                rendered,
+                min_y,
+            }
+        }
+    }
+
+    /// Blurs (when `biome_blend > 0`), shades, and blits strip `strip_idx` directly into its
+    /// disjoint slices of `tile.rgba` and `htile.data`. Pure & `Sync`-friendly.
+    pub fn finish_strip(
+        opts: &RenderOptions,
+        strips: &[StripData],
+        strip_idx: usize,
+        north: &[Option<i32>; BLEND_N],
+        min_y: i32,
+        tile_slice: &mut [u8],
+        mut height_slice: Option<&mut [u16]>,
+    ) {
+        let strip = &strips[strip_idx];
+        let z_start = strip.lz_start * 16;
+        let z_end = strip.lz_end * 16;
+        let pixel_rows = z_end - z_start;
+        if pixel_rows == 0 || tile_slice.len() < pixel_rows * BLEND_N * 4 {
+            return;
+        }
+        tile_slice[..pixel_rows * BLEND_N * 4].fill(0);
+        if let Some(h) = height_slice.as_deref_mut()
+            && h.len() >= pixel_rows * BLEND_N
+        {
+            h[..pixel_rows * BLEND_N].fill(0);
+        } else {
+            height_slice = None;
+        }
+
+        let radius = if opts.biome_tint { usize::from(opts.biome_blend).min(BLEND_MAX_RADIUS) } else { 0 };
+        let shading = opts.shading;
+
+        if radius > 0 {
+            let mut prev_height = [None; BLEND_N];
+            if strip_idx == 0 {
+                prev_height = *north;
+            } else {
+                let prev = &strips[strip_idx - 1];
+                let last_row = (prev.lz_end - prev.lz_start) * 16 - 1;
+                let base = last_row * BLEND_N;
+                for x in 0..BLEND_N {
+                    let c = &prev.blend_cols[base + x];
+                    prev_height[x] = if c.present { Some(c.height) } else { None };
+                }
+            }
+
+            let cz_lo = z_start.saturating_sub(radius) >> 2;
+            let cz_hi = (z_end - 1 + radius).min(BLEND_N - 1) >> 2;
+            let num_cz = cz_hi - cz_lo + 1;
+            let mut hbuf = vec![[0u16; 10]; num_cz * BLEND_N];
+            let rows_per_strip = strips[0].lz_end - strips[0].lz_start;
+            for cz in cz_lo..=cz_hi {
+                let owner = (cz / 4) / rows_per_strip;
+                let cell_row = &strips[owner].cells[cz - strips[owner].lz_start * 4];
+                let hrow = &mut hbuf[(cz - cz_lo) * BLEND_N..(cz - cz_lo + 1) * BLEND_N];
+                let mut s = [0u32; 10];
+                for x in 0..(radius + 1).min(BLEND_N) {
+                    add_sample(&mut s, &cell_row[x >> 2], 1);
+                }
+                for (x, dst) in hrow.iter_mut().enumerate() {
+                    *dst = std::array::from_fn(|k| s[k] as u16);
+                    if x + 1 + radius < BLEND_N {
+                        add_sample(&mut s, &cell_row[(x + 1 + radius) >> 2], 1);
+                    }
+                    if x >= radius {
+                        add_sample(&mut s, &cell_row[(x - radius) >> 2], -1);
+                    }
+                }
+            }
+
+            let mut colsum = vec![[0u32; 10]; BLEND_N];
+            for z0 in z_start.saturating_sub(radius)..=(z_start + radius).min(BLEND_N - 1) {
+                let hrow = &hbuf[((z0 >> 2) - cz_lo) * BLEND_N..((z0 >> 2) - cz_lo + 1) * BLEND_N];
+                for (c, h) in colsum.iter_mut().zip(hrow) {
+                    for k in 0..10 {
+                        c[k] += u32::from(h[k]);
+                    }
+                }
+            }
+
+            for dz in 0..pixel_rows {
+                let z = z_start + dz;
+                let col_row = &strip.blend_cols[dz * BLEND_N..(dz + 1) * BLEND_N];
+                let tile_row = &mut tile_slice[dz * BLEND_N * 4..(dz + 1) * BLEND_N * 4];
+                let mut h_row = height_slice.as_deref_mut().map(|h| &mut h[dz * BLEND_N..(dz + 1) * BLEND_N]);
+                for x in 0..BLEND_N {
+                    let c = &col_row[x];
+                    if !c.present {
+                        prev_height[x] = None;
+                        continue;
+                    }
+                    let hn = prev_height[x];
+                    prev_height[x] = Some(c.height);
+                    if c.alpha == 0 {
+                        continue;
+                    }
+                    let s = &colsum[x];
+                    let mut t = [0f32; 9];
+                    if s[9] > 0 {
+                        let inv = 1.0 / s[9] as f32;
+                        for k in 0..9 {
+                            t[k] = s[k] as f32 * inv;
+                        }
+                    }
+                    let rgb = c.lin.eval(&t).map(|v| (v + 0.5).clamp(0.0, 255.0) as u8);
+                    let factor = if !shading {
+                        255
+                    } else if c.water {
+                        220
+                    } else {
+                        match hn {
+                            None => 220,
+                            Some(hn) if c.height > hn => 255,
+                            Some(hn) if c.height == hn => 220,
+                            Some(_) => 180,
+                        }
+                    };
+                    if let Some(h_out) = h_row.as_deref_mut() {
+                        h_out[x] = (c.ground - min_y + 1).clamp(1, i32::from(u16::MAX)) as u16;
+                    }
+                    let o = x * 4;
+                    tile_row[o] = scale(rgb[0], factor);
+                    tile_row[o + 1] = scale(rgb[1], factor);
+                    tile_row[o + 2] = scale(rgb[2], factor);
+                    tile_row[o + 3] = c.alpha;
+                }
+                if dz + 1 < pixel_rows {
+                    if z + 1 + radius < BLEND_N {
+                        let idx = ((z + 1 + radius) >> 2) - cz_lo;
+                        let hrow = &hbuf[idx * BLEND_N..(idx + 1) * BLEND_N];
+                        for (c, h) in colsum.iter_mut().zip(hrow) {
+                            for k in 0..10 {
+                                c[k] += u32::from(h[k]);
+                            }
+                        }
+                    }
+                    if z >= radius {
+                        let idx = ((z - radius) >> 2) - cz_lo;
+                        let hrow = &hbuf[idx * BLEND_N..(idx + 1) * BLEND_N];
+                        for (c, h) in colsum.iter_mut().zip(hrow) {
+                            for k in 0..10 {
+                                c[k] -= u32::from(h[k]);
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            let mut prev_height = [None; BLEND_N];
+            if strip_idx == 0 {
+                prev_height = *north;
+            } else {
+                let prev = &strips[strip_idx - 1];
+                let prev_chunk_rows = prev.lz_end - prev.lz_start;
+                let last_row = prev_chunk_rows * 16 - 1;
+                let base = last_row * BLEND_N;
+                for lx in 0..32usize {
+                    if prev.plain_present[(prev_chunk_rows - 1) * 32 + lx] {
+                        for x in 0..16usize {
+                            prev_height[lx * 16 + x] = Some(prev.plain_cols[base + lx * 16 + x].height);
+                        }
+                    }
+                }
+            }
+            for dz in 0..pixel_rows {
+                let rel_lz = dz / 16;
+                let col_row = &strip.plain_cols[dz * BLEND_N..(dz + 1) * BLEND_N];
+                let tile_row = &mut tile_slice[dz * BLEND_N * 4..(dz + 1) * BLEND_N * 4];
+                let mut h_row = height_slice.as_deref_mut().map(|h| &mut h[dz * BLEND_N..(dz + 1) * BLEND_N]);
+                for lx in 0..32usize {
+                    if !strip.plain_present[rel_lz * 32 + lx] {
+                        for x in 0..16usize {
+                            prev_height[lx * 16 + x] = None;
+                        }
+                        continue;
+                    }
+                    for x in lx * 16..lx * 16 + 16 {
+                        let c = col_row[x];
+                        let hn = prev_height[x];
+                        prev_height[x] = Some(c.height);
+                        if c.rgba[3] == 0 {
+                            continue;
+                        }
+                        let factor = if !shading {
+                            255
+                        } else if c.water {
+                            220
+                        } else {
+                            match hn {
+                                None => 220,
+                                Some(hn) if c.height > hn => 255,
+                                Some(hn) if c.height == hn => 220,
+                                Some(_) => 180,
+                            }
+                        };
+                        if let Some(h_out) = h_row.as_deref_mut() {
+                            h_out[x] = (c.ground - min_y + 1).clamp(1, i32::from(u16::MAX)) as u16;
+                        }
+                        let o = x * 4;
+                        tile_row[o] = scale(c.rgba[0], factor);
+                        tile_row[o + 1] = scale(c.rgba[1], factor);
+                        tile_row[o + 2] = scale(c.rgba[2], factor);
+                        tile_row[o + 3] = c.rgba[3];
+                    }
+                }
+            }
+        }
+    }
+
+    /// Bottom pixel row (`z = 511`) heights of the most recent full render on this renderer.
+    pub fn last_south_border(&self) -> [Option<i32>; BLEND_N] {
+        self.last_south_border
+    }
+
+    /// Like [`render_region_with_heights`](Self::render_region_with_heights), using an already-opened
+    /// [`Region`] so the caller does not open and read the region file twice.
+    pub fn render_opened_region_with_heights(
+        &mut self,
+        region_dir: &Path,
+        region: &Region,
+        only: Option<&[(u32, u32)]>,
+        tile: &mut Image,
+        heights: Option<&mut HeightImage>,
+    ) -> Result<usize> {
+        self.render_opened_region_with_north(region_dir, region, only, None, tile, heights)
+    }
+
+    /// Like [`render_opened_region_with_heights`](Self::render_opened_region_with_heights), also
+    /// accepting a cached north-border height row (`z = 511` of region `(rx, rz - 1)`) so the
+    /// north region file does not need to be opened or decompressed again.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render_opened_region_with_north(
+        &mut self,
+        region_dir: &Path,
+        region: &Region,
+        only: Option<&[(u32, u32)]>,
+        cached_north: Option<&[Option<i32>; BLEND_N]>,
+        tile: &mut Image,
+        heights: Option<&mut HeightImage>,
+    ) -> Result<usize> {
+        self.errors = 0;
+        let heights = heights.filter(|_| self.opts.heights);
+        let pos = region.pos();
+        match only {
+            None => self.render_full(region_dir, pos.x, pos.z, Some(region), cached_north, tile, heights),
+            Some(list) => self.render_partial(region_dir, pos.x, pos.z, Some(region), list, tile, heights),
+        }
+    }
+
     /// As [`render_region`](Self::render_region), also filling `heights` (a 512×512 height tile
     /// with the same layout as `tile`) when `RenderOptions::heights` is on. With heights off the
     /// image is left untouched and no height work is done.
@@ -1045,7 +1649,7 @@ impl RegionRenderer {
             open_region(region_dir, rx, rz)?
         };
         let res = match only {
-            None => self.render_full(region_dir, rx, rz, region.as_ref(), tile, heights),
+            None => self.render_full(region_dir, rx, rz, region.as_ref(), None, tile, heights),
             Some(list) => self.render_partial(region_dir, rx, rz, region.as_ref(), list, tile, heights),
         };
         if let Some(r) = region {
@@ -1057,12 +1661,14 @@ impl RegionRenderer {
         res
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_full(
         &mut self,
         region_dir: &Path,
         rx: i32,
         rz: i32,
         region: Option<&Region>,
+        cached_north: Option<&[Option<i32>; BLEND_N]>,
         tile: &mut Image,
         mut heights: Option<&mut HeightImage>,
     ) -> Result<usize> {
@@ -1070,20 +1676,30 @@ impl RegionRenderer {
         if let Some(h) = heights.as_deref_mut() {
             h.data.fill(0);
         }
+        self.last_south_border = [None; BLEND_N];
         let Some(region) = region else { return Ok(0) };
         let radius = self.blend_radius();
         if radius > 0 {
-            return self.render_full_blend(region_dir, rx, rz, region, tile, radius, heights);
+            return self.render_full_blend(region_dir, rx, rz, region, cached_north, tile, radius, heights);
         }
         self.bottom_valid = [false; 32];
 
         // Row 0 shades against the bottom row of the region to the north (not blitted).
-        if let Some(north) = self.open_or_count(region_dir, rx, rz - 1) {
-            for lx in 0..32u32 {
-                if self.load(&north, lx, 31) {
-                    walk_chunk(&self.chunk, &self.palette, &self.opts, &mut self.cols);
-                    self.bottom[lx as usize] = bottom_row(&self.cols);
-                    self.bottom_valid[lx as usize] = true;
+        if self.opts.shading {
+            if let Some(cn) = cached_north {
+                for lx in 0..32usize {
+                    let base = lx * 16;
+                    if cn[base].is_some() {
+                        self.bottom[lx] = std::array::from_fn(|x| cn[base + x].unwrap_or(0));
+                        self.bottom_valid[lx] = true;
+                    }
+                }
+            } else if let Some(north) = self.open_or_count(region_dir, rx, rz - 1) {
+                for lx in 0..32u32 {
+                    if let Some(row) = self.load_bottom(&north, lx) {
+                        self.bottom[lx as usize] = row;
+                        self.bottom_valid[lx as usize] = true;
+                    }
                 }
             }
         }
@@ -1105,6 +1721,13 @@ impl RegionRenderer {
                 self.bottom[i] = bottom_row(&self.cols);
                 self.bottom_valid[i] = true;
                 rendered += 1;
+            }
+        }
+        for lx in 0..32usize {
+            if self.bottom_valid[lx] {
+                for x in 0..16usize {
+                    self.last_south_border[lx * 16 + x] = Some(self.bottom[lx][x]);
+                }
             }
         }
         Ok(rendered)
@@ -1177,12 +1800,14 @@ impl RegionRenderer {
     /// Bottom row of the chunk directly north of (lx, lz): same region, or the north region
     /// for lz = 0. None when that chunk is absent, not full, or corrupt.
     fn north_row(&mut self, same: Option<&Region>, north: Option<&Region>, lx: u32, lz: u32) -> Option<[i32; 16]> {
+        if !self.opts.shading {
+            return None;
+        }
         let (src, nlz) = if lz == 0 { (north?, 31) } else { (same?, lz - 1) };
         if !self.load(src, lx, nlz) {
             return None;
         }
-        walk_chunk(&self.chunk, &self.palette, &self.opts, &mut self.cols);
-        Some(bottom_row(&self.cols))
+        Some(chunk_bottom_heights(&self.chunk, &self.palette, &self.opts))
     }
 
     fn open_or_count(&mut self, region_dir: &Path, rx: i32, rz: i32) -> Option<Region> {

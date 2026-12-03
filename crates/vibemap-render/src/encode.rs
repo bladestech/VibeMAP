@@ -242,17 +242,24 @@ fn decode_png(bytes: &[u8]) -> Result<Image> {
 
 /// Encode and atomically write, creating parent dirs. A fully transparent image deletes the file instead.
 pub fn write_tile(path: &Path, img: &Image, fmt: Format) -> Result<()> {
+    write_tile_counted(path, img, fmt).map(|_| ())
+}
+
+/// Like [`write_tile`], returning the number of bytes written (0 if the image was empty and deleted).
+pub fn write_tile_counted(path: &Path, img: &Image, fmt: Format) -> Result<u64> {
     if !img.rgba.as_chunks::<4>().0.iter().any(|p| p[3] != 0) {
         return match fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+            Ok(()) => Ok(0),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(0),
             Err(e) => Err(e.into()),
         };
     }
     ENC_BUF.with(|cell| {
         let mut buf = cell.borrow_mut();
         timed(&ENCODE_NS, || encode(img, fmt, &mut buf))?;
-        write_atomic(path, &buf)
+        let len = buf.len() as u64;
+        write_atomic(path, &buf)?;
+        Ok(len)
     })
 }
 
@@ -281,8 +288,10 @@ pub fn encode_height(img: &HeightImage, out: &mut Vec<u8>) -> Result<()> {
     out.clear();
     HEIGHT_SAMPLES.with(|cell| -> Result<()> {
         let mut samples = cell.borrow_mut();
-        samples.clear();
-        samples.resize(img.data.len() * 2, 0);
+        let needed = img.data.len() * 2;
+        if samples.len() != needed {
+            samples.resize(needed, 0);
+        }
         for (dst, v) in samples.as_chunks_mut::<2>().0.iter_mut().zip(&img.data) {
             *dst = v.to_be_bytes();
         }
@@ -327,13 +336,21 @@ pub fn decode_height(bytes: &[u8]) -> Result<HeightImage> {
 /// Encode and atomically write a height tile. An all-zero image (no visible column) deletes the
 /// file instead, like [`write_tile`].
 pub fn write_height_tile(path: &Path, img: &HeightImage) -> Result<()> {
+    write_height_tile_counted(path, img).map(|_| ())
+}
+
+/// Like [`write_height_tile`], returning the number of bytes written (0 if empty and deleted).
+pub fn write_height_tile_counted(path: &Path, img: &HeightImage) -> Result<u64> {
     if img.data.iter().all(|&v| v == 0) {
-        return remove_tile(path);
+        remove_tile(path)?;
+        return Ok(0);
     }
-    HEIGHT_ENC_BUF.with(|cell| -> Result<()> {
+    HEIGHT_ENC_BUF.with(|cell| -> Result<u64> {
         let mut buf = cell.borrow_mut();
         timed(&ENCODE_NS, || encode_height(img, &mut buf))?;
-        write_atomic(path, &buf)
+        let len = buf.len() as u64;
+        write_atomic(path, &buf)?;
+        Ok(len)
     })
 }
 
@@ -376,13 +393,20 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn write_atomic_inner(path: &Path, bytes: &[u8]) -> Result<()> {
-    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
-        fs::create_dir_all(dir)?;
-    }
     let mut tmp_os = path.as_os_str().to_owned();
     tmp_os.push(".tmp");
     let tmp = PathBuf::from(tmp_os);
-    fs::write(&tmp, bytes)?;
+    // Avoid a `create_dir_all` stat syscall on every write; only create parent dirs on NotFound.
+    if let Err(e) = fs::write(&tmp, bytes) {
+        if e.kind() == ErrorKind::NotFound {
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                fs::create_dir_all(dir)?;
+            }
+            fs::write(&tmp, bytes)?;
+        } else {
+            return Err(e.into());
+        }
+    }
     if let Err(first) = fs::rename(&tmp, path) {
         // On Windows a rename onto an existing file can fail; remove the target and retry once.
         remove_if_exists(path)?;

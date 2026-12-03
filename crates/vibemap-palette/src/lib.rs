@@ -156,9 +156,8 @@ struct NameTable {
 ///   keep a per-thread name → id cache in front of it.
 pub struct Palette {
     blocks: RwLock<NameTable>,
-    block_colors: Box<[OnceLock<BlockColor>]>,
-    /// Vegetation class per block id (see [`Vegetation`]), set at intern time from the name.
-    block_veg: Box<[OnceLock<Vegetation>]>,
+    /// Colour and vegetation class per block id, packed into one slot so lookups hit one cache line.
+    block_info: Box<[OnceLock<(BlockColor, Vegetation)>]>,
     biomes: RwLock<NameTable>,
     biome_colors: Box<[OnceLock<BiomeColors>]>,
 }
@@ -182,13 +181,13 @@ fn new_slots<T>(n: usize) -> Box<[OnceLock<T>]> {
 
 impl Palette {
     fn empty() -> Self {
-        let block_colors = new_slots::<BlockColor>(BLOCK_CAPACITY + 1);
+        let block_info = new_slots::<(BlockColor, Vegetation)>(BLOCK_CAPACITY + 1);
         // The shared "unknown" slot gets a neutral colour so renders never show a hole.
-        let _ = block_colors[UNKNOWN_BLOCK as usize].set(BlockColor { rgba: [128, 128, 128, 255], tint: Tint::None });
+        let _ = block_info[UNKNOWN_BLOCK as usize]
+            .set((BlockColor { rgba: [128, 128, 128, 255], tint: Tint::None }, Vegetation::No));
         Palette {
             blocks: RwLock::new(NameTable::default()),
-            block_colors,
-            block_veg: new_slots::<Vegetation>(BLOCK_CAPACITY + 1),
+            block_info,
             biomes: RwLock::new(NameTable::default()),
             biome_colors: new_slots::<BiomeColors>(BIOME_CAPACITY),
         }
@@ -207,8 +206,8 @@ impl Palette {
             for alias in &AIR_ALIASES[1..] {
                 t.ids.insert((*alias).into(), air);
             }
-            let _ = pal.block_colors[air as usize]
-                .set(BlockColor { rgba: [0, 0, 0, 0], tint: Tint::None });
+            let _ = pal.block_info[air as usize]
+                .set((BlockColor { rgba: [0, 0, 0, 0], tint: Tint::None }, Vegetation::No));
 
             let water_key = "minecraft:water";
             let water = t.insert_new(water_key.into());
@@ -218,7 +217,7 @@ impl Palette {
                 Some(e) => BlockColor { rgba: e.rgba, tint: Tint::Water },
                 None => DEFAULT_WATER,
             };
-            let _ = pal.block_colors[water as usize].set(water_color);
+            let _ = pal.block_info[water as usize].set((water_color, Vegetation::No));
         }
 
         // Reserved biome id, PLAINS = 0.
@@ -239,9 +238,8 @@ impl Palette {
                 }
                 let veg = vegetation_of(&key);
                 let id = t.insert_new(key.into_owned().into());
-                let _ = pal.block_veg[id as usize].set(veg);
-                let _ = pal.block_colors[id as usize]
-                    .set(BlockColor { rgba: entry.rgba, tint: entry.tint });
+                let _ = pal.block_info[id as usize]
+                    .set((BlockColor { rgba: entry.rgba, tint: entry.tint }, veg));
             }
         }
         {
@@ -308,9 +306,8 @@ impl Palette {
         }
         let entry = fallback::heuristic(key);
         let id = t.insert_new(key.into());
-        let _ = self.block_veg[id as usize].set(vegetation_of(key));
-        let _ = self.block_colors[id as usize]
-            .set(BlockColor { rgba: entry.rgba, tint: entry.tint });
+        let _ = self.block_info[id as usize]
+            .set((BlockColor { rgba: entry.rgba, tint: entry.tint }, vegetation_of(key)));
         BlockId(id)
     }
 
@@ -340,18 +337,24 @@ impl Palette {
         BiomeId(id)
     }
 
+    /// Colour and vegetation class of a block in a single lock-free lookup.
+    #[inline]
+    pub fn color_and_veg(&self, id: BlockId) -> (BlockColor, Vegetation) {
+        match self.block_info.get(id.0 as usize).and_then(OnceLock::get) {
+            Some(&v) => v,
+            None => (TRANSPARENT, Vegetation::No),
+        }
+    }
+
     #[inline]
     pub fn color(&self, id: BlockId) -> BlockColor {
-        match self.block_colors.get(id.0 as usize) {
-            Some(slot) => slot.get().copied().unwrap_or(TRANSPARENT),
-            None => TRANSPARENT,
-        }
+        self.color_and_veg(id).0
     }
 
     /// Vegetation class of a block (lock-free, like [`color`](Self::color)).
     #[inline]
     pub fn vegetation(&self, id: BlockId) -> Vegetation {
-        self.block_veg.get(id.0 as usize).and_then(OnceLock::get).copied().unwrap_or_default()
+        self.color_and_veg(id).1
     }
 
     #[inline]

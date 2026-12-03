@@ -528,14 +528,48 @@ fn skip_inner(tag: TagType, data: &[u8], depth: usize) -> Result<&[u8]> {
         }
         TagType::Compound => {
             let mut d = data;
+            let next_depth = depth + 1;
+            if next_depth > MAX_DEPTH {
+                // Only reject if the compound actually has a child entry (matching recursive check).
+                let (&t, _) = d.split_first().ok_or(NbtError::Eof)?;
+                if t == TagType::End as u8 {
+                    return Ok(&d[1..]);
+                }
+                return Err(NbtError::TooDeep);
+            }
             loop {
                 let (&t, rest) = d.split_first().ok_or(NbtError::Eof)?;
                 if t == TagType::End as u8 {
                     return Ok(rest);
                 }
-                let child = TagType::from_u8(t)?;
+                // Fast inline paths for common leaf tags inside compounds (Strings and fixed-width
+                // scalars) avoid recursive `skip_inner` dispatch on every property/field.
                 let (_, payload) = read_name(rest)?;
-                d = skip_inner(child, payload, depth + 1)?;
+                d = match t {
+                    1 => skip_fixed(payload, 1)?,
+                    2 => skip_fixed(payload, 2)?,
+                    3 | 5 => skip_fixed(payload, 4)?,
+                    4 | 6 => skip_fixed(payload, 8)?,
+                    8 => read_name(payload)?.1,
+                    7 => {
+                        let (n, r) = read_array_len(payload)?;
+                        skip_fixed(r, n)?
+                    }
+                    11 => {
+                        let (n, r) = read_array_len(payload)?;
+                        skip_fixed(r, n.checked_mul(4).ok_or(NbtError::Eof)?)?
+                    }
+                    12 => {
+                        let (n, r) = read_array_len(payload)?;
+                        skip_fixed(r, n.checked_mul(8).ok_or(NbtError::Eof)?)?
+                    }
+                    9 => {
+                        let (elem, len, body) = list_header(payload)?;
+                        skip_elements(elem, len, body, next_depth + 1)?
+                    }
+                    10 => skip_inner(TagType::Compound, payload, next_depth)?,
+                    other => return Err(NbtError::BadTag(other)),
+                };
             }
         }
         // Fixed-width tags were handled above.
@@ -550,6 +584,13 @@ fn skip_elements(elem: TagType, len: usize, data: &[u8], depth: usize) -> Result
         return skip_fixed(data, total);
     }
     let mut d = data;
+    if elem == TagType::String {
+        for _ in 0..len {
+            let (_, rest) = read_name(d)?;
+            d = rest;
+        }
+        return Ok(d);
+    }
     for _ in 0..len {
         d = skip_inner(elem, d, depth)?;
     }
