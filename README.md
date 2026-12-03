@@ -13,7 +13,8 @@
 [![Build](https://img.shields.io/github/actions/workflow/status/bladestech/VibeMAP/ci.yml?branch=main&label=build&logo=githubactions&style=for-the-badge&labelColor=1f2328)](https://github.com/bladestech/VibeMAP/actions/workflows/ci.yml)
 [![License](https://img.shields.io/github/license/bladestech/VibeMAP?color=1c8c32&logo=opensourceinitiative&style=for-the-badge&labelColor=1f2328)](LICENSE)
 
-[![Live demo](https://img.shields.io/badge/Live%20demo-2ea043?style=for-the-badge&logo=googlemaps&logoColor=white)](https://bladestech.github.io/VibeMAP/)
+[![Live demo](https://img.shields.io/badge/Live%20demo-2ea043?style=for-the-badge&logo=googlemaps&logoColor=white)](https://bladestech.github.io/VibeMAP/demo/)
+[![Website](https://img.shields.io/badge/Website-2ea043?style=for-the-badge&logo=googlechrome&logoColor=white)](https://bladestech.github.io/VibeMAP/)
 [![Download](https://img.shields.io/badge/Download-2ea043?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTcgMWgydjdsMi41LTIuNSAxLjQgMS40TDggMTEuOCAzLjEgNi45bDEuNC0xLjRMNyA4eiIvPjxwYXRoIGZpbGw9IiNmZmYiIGQ9Ik0yIDEyaDJ2MS41aDhWMTJoMnYzLjVIMnoiLz48L3N2Zz4=)](https://github.com/bladestech/VibeMAP/releases/latest)
 [![Getting started](https://img.shields.io/badge/Getting%20started-2ea043?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHBhdGggZmlsbD0iI2ZmZiIgZD0iTTQgMmwxMCA2LTEwIDZ6Ii8+PC9zdmc+)](#quick-install)
 [![Docs](https://img.shields.io/badge/Docs-2ea043?style=for-the-badge&logo=data:image/svg%2bxml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiI+PHBhdGggZmlsbD0iI2ZmZiIgZmlsbC1ydWxlPSJldmVub2RkIiBkPSJNMyAxaDdsNCA0djEwSDN6TTkuNSAxLjhWNS41aDMuN3pNNSA3LjVoNnYxLjNINXpNNSAxMGg2djEuM0g1ek01IDEyLjVoNHYxLjNINXoiLz48L3N2Zz4=)](#documentation)
@@ -26,7 +27,7 @@ A small Java plugin feeds a native Rust daemon that renders straight from the re
 outside the server process, and serves the map itself: texture-realistic colours, live players,
 a 3D terrain view and an admin map editor.
 
-**[Try the live demo](https://bladestech.github.io/VibeMAP/)**: the real UI in your browser,
+**[Try the live demo](https://bladestech.github.io/VibeMAP/demo/)**: the real UI in your browser,
 on a procedural world with simulated players, particle effects and a working editor (changes
 stay in your tab).
 
@@ -42,7 +43,8 @@ of three runs (recorded 2026-12-03 on a Ryzen 5 5600, Paper 26.3):
 These tools don't all draw the same kind of map, and your hardware and world will give different
 numbers. The method, raw results and caveats are in [bench/](bench/README.md); BlueMap is still to
 be measured. For a feature-by-feature comparison, including where the others are the better
-choice, see the project site's compare page ([site/compare.html](site/compare.html)).
+choice, see the [comparison page](https://bladestech.github.io/VibeMAP/compare.html) on the
+[project website](https://bladestech.github.io/VibeMAP/).
 
 > [!IMPORTANT]
 > **VibeMAP is vibecoded, and says so.** Claude Opus designed, reviewed, integrated and

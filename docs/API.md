@@ -318,7 +318,7 @@ back to a pin.
 `star` `sun` `sword` `target` `tent` `tower` `trash` `treasure` `tree` `undo` `users` `vertex`
 `volcano` `waypoint` `wheat` `widgets` `wifi` `wind` `x` `zap`
 
-The demo map shows many of them: <https://bladestech.github.io/VibeMAP/>.
+The demo map shows many of them: <https://bladestech.github.io/VibeMAP/demo/>.
 
 ## Limits and validation
 

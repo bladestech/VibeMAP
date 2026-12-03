@@ -1,11 +1,11 @@
-name: Demo site
+name: Website and demo
 
-# Builds the web UI in demo mode (procedural terrain, simulated players, no server) and
-# publishes it to GitHub Pages.
+# Publishes the project website (site/, plain static files) at the root of GitHub Pages and the web
+# UI built in demo mode (procedural terrain, simulated players, no server) under /demo/.
 on:
   push:
     branches: [main]
-    paths: ['web/**', '.github/workflows/pages.yml']
+    paths: ['web/**', 'site/**', '.github/workflows/pages.yml']
   workflow_dispatch:
 
 permissions:
@@ -33,9 +33,14 @@ jobs:
         working-directory: web
         env:
           VITE_DEMO: '1'
+      - name: Assemble the site
+        run: |
+          mkdir -p _site
+          cp -r site/. _site/
+          cp -r web/dist _site/demo
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: web/dist
+          path: _site
 
   deploy:
     needs: build
