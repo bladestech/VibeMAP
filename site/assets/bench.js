@@ -65,7 +65,7 @@ function animateGauges() {
     needle.style.transform = `rotate(${START - 270 + SWEEP * f}deg)`;
   };
   if (!('IntersectionObserver' in window)) { cards.forEach(run); return; }
-  const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { run(e.target); io.unobserve(e.target); } }), { threshold: 0.35 });
+  const io = new IntersectionObserver(es => es.forEach(e => { if (e.isIntersecting) { run(e.target); io.unobserve(e.target); } }), { threshold: 0.1 });
   cards.forEach(c => io.observe(c));
 }
 
