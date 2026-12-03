@@ -1,6 +1,24 @@
 # Changelog
 
-## [Unreleased]
+## [0.3.2] - 2026-12-03
+
+Faster full renders, lower peak daemon memory, and a project website. **Most people only need
+`VibeMAP-0.3.2.jar`**: replace the old jar in `plugins/` and restart. Output tiles are
+byte-identical to 0.3.1.
+
+### Performance
+- **Full-render parallelism:** regions are now scheduled in quad-grouped largest-first order from a
+  dynamic work queue, parent pyramid tiles build eagerly in a streaming DAG as soon as their
+  children finish (with colour and height tiles built in parallel), and the final tail regions fan
+  out across idle threads in 8 chunk-row strips.
+- **Much lower daemon memory & better cache locality:** full-region biome blending now streams two
+  chunk rows at a time at 4×4 biome-cell resolution (~1.2 MiB per worker instead of ~31 MiB),
+  keeping all render threads in L3 cache.
+- **Hot-path engine speedups:** cached south-border heights between adjacent regions so south
+  neighbours skip re-reading 32 chunks from disk; height-only north-border walks; lazy NBT section
+  indexing that skips parsing palettes of untouched underground/sky sections; inlined NBT compound
+  skipping; fast-path packed block decoding (4–8 bits); single-open buffered region reads with
+  reduced inflate zero-fill; and fewer filesystem syscalls on tile writes.
 
 ### Added
 - A project website in `site/` (overview, benchmarks, an honest feature comparison) and a
