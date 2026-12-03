@@ -30,8 +30,19 @@ a 3D terrain view and an admin map editor.
 on a procedural world with simulated players, particle effects and a working editor (changes
 stay in your tab).
 
-It is fast. A full render of a 148,000-chunk world takes **2.2 seconds instead of about 21** with
-squaremap on the same machine. The method and numbers are in [bench/RESULTS.md](bench/RESULTS.md).
+It is fast. Full render of the same 50,176-chunk world on one machine, default settings, median
+of three runs (recorded 2026-12-03 on a Ryzen 5 5600, Paper 26.3):
+
+| Renderer | Full render | Chunks per second |
+| --- | --- | --- |
+| **VibeMAP 0.3.1** | **0.70 s** | **71,680** |
+| squaremap 1.4.4 | 3.92 s | 12,800 |
+| Pl3xMap 26.3-557 | 13.0 s | 3,857 |
+
+These tools don't all draw the same kind of map, and your hardware and world will give different
+numbers. The method, raw results and caveats are in [bench/](bench/README.md); BlueMap is still to
+be measured. For a feature-by-feature comparison, including where the others are the better
+choice, see the project site's compare page ([site/compare.html](site/compare.html)).
 
 > [!IMPORTANT]
 > **VibeMAP is vibecoded, and says so.** Claude Opus designed, reviewed, integrated and
@@ -153,8 +164,7 @@ its current tiles, changes are remembered, and a running render holds where it i
 catches up. The pause survives restarts, and `/vibemap status` shows it.
 
 Nether worlds are drawn below the bedrock roof, so the map shows the floor, lava lakes and
-fortresses instead of a flat roof. Existing Nether tiles are re-rendered once, automatically, the
-first time the new version starts.
+fortresses instead of a flat roof.
 
 ## Branding
 
@@ -204,7 +214,7 @@ declarative, thread-safe and removed automatically when your plugin disables. Th
 | [Quick install](#quick-install) | [Architecture](ARCHITECTURE.md) |
 | [Commands and permissions](#commands-and-permissions) | [Admin editor](docs/EDITOR.md) |
 | [Public servers](#running-it-on-a-public-server) and [security](SECURITY.md) | [3D terrain](docs/TERRAIN3D.md) |
-| [Changelog](CHANGELOG.md) | [Benchmarks](bench/RESULTS.md) |
+| [Changelog](CHANGELOG.md) | [Benchmarks](bench/README.md) |
 | [Plugin API guide](docs/API.md) | [Particle effects API](docs/EFFECTS.md) |
 
 <details>
@@ -223,6 +233,9 @@ cd plugin && ./gradlew build                  # put natives in plugin/natives/<o
 The standalone CLI renders without a server: `vibemap render <world> --out <dir>`, then
 `vibemap serve --out <dir>`. The web UI can be developed against a mock world with
 `cd web && npm run dev`.
+
+The project website in `site/` is plain HTML with no build step: preview it with
+`python -m http.server 8090 --directory site`.
 
 </details>
 

@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+- A project website in `site/` (overview, benchmarks, an honest feature comparison) and a
+  benchmark harness in `bench/` that times full renders against squaremap, Pl3xMap and BlueMap,
+  recording every renderer's version. Results: [bench/README.md](bench/README.md).
+
 ### Fixed
 - The plugin logged and reported version 0.1.0 whatever its real version was; it now reads its
   version from its own plugin metadata.
