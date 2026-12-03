@@ -128,7 +128,7 @@
           <li>Open <code>http://your-server:8100/</code>. The map renders in the background and fills in live.</li>
         </ol>
         <p class="dim">Running a public server? Put it behind HTTPS and read the <a href="https://github.com/bladestech/VibeMAP/blob/main/SECURITY.md">security notes</a>.</p>
-        <p class="dim">Moving over from squaremap? Drop in the experimental <a href="https://github.com/bladestech/VibeMAP-SMbridge">VibeMAP-SMbridge</a> addon jar to run many existing squaremap plugins on VibeMAP.</p>
+        <p class="dim">Moving over from squaremap? See <a href="#bridge">VibeMAP-SMbridge</a> below.</p>
       </div>
       <div>
         <div class="eyebrow">For plugin developers</div>
@@ -141,7 +141,32 @@ VibeMapAPI api = VibeMapAPI.get().forPlugin(this);
 MapLayer towns = api.layer("towns").label("Towns")
     .world("world").update();
 towns.point("spawn", 0, 0).label("Spawn").update();</code></pre>
-        <p class="dim" style="margin-top:12px">Everything is removed automatically when your plugin disables. Read the <a href="https://github.com/bladestech/VibeMAP/blob/main/docs/API.md">API guide</a> — or use <a href="https://github.com/bladestech/VibeMAP-SMbridge">VibeMAP-SMbridge</a> to preview how an existing squaremap integration looks inside VibeMAP.</p>
+        <p class="dim" style="margin-top:12px">Everything is removed automatically when your plugin disables. Read the <a href="https://github.com/bladestech/VibeMAP/blob/main/docs/API.md">API guide</a>.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="bridge">
+    <div class="wrap">
+      <div class="eyebrow">Experimental · squaremap bridge</div>
+      <h2>Moving over from squaremap?</h2>
+      <p class="lead"><strong><a href="https://github.com/bladestech/VibeMAP-SMbridge">VibeMAP-SMbridge</a></strong> is a separate, optional ~90 KB addon jar that implements <code>squaremap-api</code> on top of <code>VibeMapAPI</code>, letting many existing squaremap plugins draw straight onto VibeMAP without installing squaremap itself.</p>
+      <div class="grid cols-2" style="margin-top:28px">
+        <article class="card reveal">
+          <h3>For server admins</h3>
+          <p class="dim" style="margin:0">Drop <code>VibeMAP-SMbridge-*.jar</code> into <code>plugins/</code> alongside VibeMAP and restart. All seven squaremap marker shapes, colours, tooltips and HTML popups translate live into VibeMAP — and any plugin that already supports VibeMAP natively is skipped automatically so nothing duplicates.</p>
+        </article>
+        <article class="card reveal">
+          <h3>For plugin developers</h3>
+          <p class="dim" style="margin:0">Already ship a squaremap hook? Use the bridge to preview how your layers, markers and popups look inside VibeMAP's 2D and 3D viewer before writing a native <code>VibeMapAPI</code> integration — or run both while migrating with built-in duplicate suppression.</p>
+        </article>
+      </div>
+      <div class="callout" style="margin-top:20px"><strong>Experimental:</strong> Tested live on Paper 26.3 with GriefPrevention (<code>squaremap-griefprevention</code>), EZvac + MapPeek and MCcomm. Custom PNG icons map heuristically to VibeMAP's vector icon set (overridable in <code>config.yml</code>), and addons that inject custom JS/CSS into squaremap's web page won't run.</div>
+      <div class="actions" style="margin-top:22px">
+        <a class="btn primary" href="https://github.com/bladestech/VibeMAP-SMbridge/releases/latest">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/></svg>
+          Download VibeMAP-SMbridge</a>
+        <a class="btn" href="https://github.com/bladestech/VibeMAP-SMbridge">View on GitHub</a>
       </div>
     </div>
   </section>
