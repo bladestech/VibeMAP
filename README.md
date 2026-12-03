@@ -224,6 +224,14 @@ and 3D north compass. Standard `#world;x;z;zoom;3d=pitch,yaw` hashes work too.
 - For big audiences, set `web.mode: static` (or `both`) and serve the files from nginx or a CDN.
 - `region-file-compression=lz4` in Paper's `server.properties` makes renders faster still.
 
+## Moving from squaremap?
+
+If you already run squaremap-compatible plugins (claims, towns, warps, weather, etc.), or you are
+a developer wanting to preview how your existing squaremap integration looks inside VibeMAP before
+writing a native hook, try **[VibeMAP-SMbridge](https://github.com/bladestech/VibeMAP-SMbridge)** —
+an optional, experimental separate addon jar that implements `squaremap-api` on top of
+`VibeMapAPI` (and automatically skips plugins that already support VibeMAP natively).
+
 ## For plugin developers
 
 Add the API from [JitPack](https://jitpack.io/#bladestech/VibeMAP) as a compile-only dependency:

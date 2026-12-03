@@ -128,6 +128,7 @@
           <li>Open <code>http://your-server:8100/</code>. The map renders in the background and fills in live.</li>
         </ol>
         <p class="dim">Running a public server? Put it behind HTTPS and read the <a href="https://github.com/bladestech/VibeMAP/blob/main/SECURITY.md">security notes</a>.</p>
+        <p class="dim">Moving over from squaremap? Drop in the experimental <a href="https://github.com/bladestech/VibeMAP-SMbridge">VibeMAP-SMbridge</a> addon jar to run many existing squaremap plugins on VibeMAP.</p>
       </div>
       <div>
         <div class="eyebrow">For plugin developers</div>
@@ -140,7 +141,7 @@ VibeMapAPI api = VibeMapAPI.get().forPlugin(this);
 MapLayer towns = api.layer("towns").label("Towns")
     .world("world").update();
 towns.point("spawn", 0, 0).label("Spawn").update();</code></pre>
-        <p class="dim" style="margin-top:12px">Everything is removed automatically when your plugin disables. Read the <a href="https://github.com/bladestech/VibeMAP/blob/main/docs/API.md">API guide</a>.</p>
+        <p class="dim" style="margin-top:12px">Everything is removed automatically when your plugin disables. Read the <a href="https://github.com/bladestech/VibeMAP/blob/main/docs/API.md">API guide</a> — or use <a href="https://github.com/bladestech/VibeMAP-SMbridge">VibeMAP-SMbridge</a> to preview how an existing squaremap integration looks inside VibeMAP.</p>
       </div>
     </div>
   </section>
