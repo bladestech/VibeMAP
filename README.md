@@ -214,6 +214,7 @@ and 3D north compass. Standard `#world;x;z;zoom;3d=pitch,yaw` hashes work too.
 | `?style=default` / `?style=lite` | Override UI theme without modifying `localStorage` |
 | `?scroll=ctrl` | Require `Ctrl + scroll` to zoom so scrolling the host page isn't hijacked |
 | `?scroll=off` | Disable mouse-wheel zoom completely |
+| `?orbit=1` | Start a slow 3D orbit automatically when opening a `#...;3d=pitch,yaw` view |
 | `?widgets=1` | Also show corner HUD widgets inside an embed |
 
 ## Running it on a public server

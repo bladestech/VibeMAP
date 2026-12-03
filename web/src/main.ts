@@ -1097,6 +1097,7 @@ async function init(): Promise<void> {
   }
   if (hash.td && renderer.canTerrain && settings.heights === true) {
     cam.restore3D(hash.td.pitch, hash.td.yaw);
+    if (urlQuery.get('orbit') === '1' || urlQuery.get('orbit') === 'true') cam.startOrbit();
     terrain.sync();
   }
 

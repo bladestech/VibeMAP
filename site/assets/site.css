@@ -174,9 +174,9 @@ section + section { border-top: 1px solid var(--border); }
 .hero h1 .accent { color: var(--grass); }
 .hero .lead { margin: 18px 0 28px; }
 .hero-note { margin-top: 18px; font-size: 14px; color: var(--text-faint); }
-.hero-media { margin: 0; min-width: 0; }
+.hero-media { margin: 0; width: 100%; min-width: 0; }
 .hero-caption { margin: 10px 4px 0; font-size: 13px; color: var(--text-faint); text-align: center; line-height: 1.5; }
-.hero-visual { position: relative; border-radius: 20px; overflow: hidden; border: 1px solid var(--border-strong); box-shadow: var(--shadow); aspect-ratio: 4 / 3; background: #0a0c0b; }
+.hero-visual { position: relative; width: 100%; border-radius: 20px; overflow: hidden; border: 1px solid var(--border-strong); box-shadow: var(--shadow); aspect-ratio: 4 / 3; background: #0a0c0b; }
 .hero-visual svg { width: 100%; height: 100%; }
 .hero-visual iframe.hero-embed {
   position: absolute; inset: 0; width: 100%; height: 100%; border: 0; z-index: 2;
